@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 3
-                  versionName "3.0"
+                  versionCode 4
+                  versionName "4.0"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -100,9 +100,49 @@ jobs:
               android:viewportWidth="108" android:viewportHeight="108">
               <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
                   android:pathData="M36,12L54,30L72,12" />
-              <path android:fillColor="#E53935"
+              <path android:fillColor="#2979FF"
                   android:pathData="M20,28H88Q100,28 100,40V84Q100,96 88,96H20Q8,96 8,84V40Q8,28 20,28Z" />
               <path android:fillColor="#FFFFFF" android:pathData="M43,45L74,62L43,79Z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_tv.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="22dp" android:height="22dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
+                  android:pathData="M3,7H21V20H3Z M8,3L12,7L16,3" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_movie.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="22dp" android:height="22dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
+                  android:pathData="M3,5H21V19H3Z M10,9L15,12L10,15Z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_series.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="22dp" android:height="22dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
+                  android:pathData="M3,8H18V20H3Z M7,4H21V16" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_settings.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="22dp" android:height="22dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
+                  android:pathData="M4,7H20 M4,12H20 M4,17H20 M9,5V9 M15,10V14 M8,15V19" />
           </vector>
           EOF_FILE
           mkdir -p app/src/main/java/com/example/iptv
@@ -152,7 +192,9 @@ jobs:
               private final LinearLayout top, bottom;
               private final TextView title, time, hint;
               private final SeekBar seek;
-              private final Button playButton, lockButton;
+              private final Button playButton, nextButton;
+              private final View timelineRow;
+              private final List<View> vodOnly = new ArrayList<>();
               private final Handler handler = new Handler(Looper.getMainLooper());
               private boolean live, locked;
               private int aspect = 0, speed = 2;
@@ -222,14 +264,16 @@ jobs:
                   timeline.addView(seek, new LinearLayout.LayoutParams(0, -2, 1));
                   timeline.addView(time);
                   bottom.addView(timeline);
+                  timelineRow = timeline;
 
                   LinearLayout main = new LinearLayout(activity);
                   main.setGravity(Gravity.CENTER);
                   button(main, "Prev", () -> host.step(-1));
-                  button(main, "-10s", () -> jump(-10000));
+                  vodOnly.add(button(main, "-10s", () -> jump(-10000)));
                   playButton = button(main, "Pause", this::toggle);
-                  button(main, "+10s", () -> jump(10000));
-                  button(main, "Next", () -> host.step(1));
+                  vodOnly.add(playButton);
+                  vodOnly.add(button(main, "+10s", () -> jump(10000)));
+                  nextButton = button(main, "Next", () -> host.step(1));
                   button(main, "Vol -", () -> volume(AudioManager.ADJUST_LOWER));
                   button(main, "Vol +", () -> volume(AudioManager.ADJUST_RAISE));
                   button(main, "Mute", () -> {
@@ -242,11 +286,11 @@ jobs:
                   LinearLayout more = new LinearLayout(activity);
                   more.setGravity(Gravity.CENTER);
                   button(more, "Audio", () -> chooseTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
-                  button(more, "Subtitle", () -> chooseTrack(C.TRACK_TYPE_TEXT, "Subtitle"));
+                  vodOnly.add(button(more, "Subtitle", () -> chooseTrack(C.TRACK_TYPE_TEXT, "Subtitle")));
                   button(more, "Quality", () -> chooseTrack(C.TRACK_TYPE_VIDEO, "Video quality"));
                   button(more, "Aspect", this::nextAspect);
-                  button(more, "Speed", this::nextSpeed);
-                  lockButton = button(more, "Lock", () -> {
+                  vodOnly.add(button(more, "Speed", this::nextSpeed));
+                  button(more, "Lock", () -> {
                       locked = true;
                       hideControls();
                       showHint("Locked. Long press the screen or press Back to unlock");
@@ -281,7 +325,7 @@ jobs:
                   b.setMinWidth(0);
                   b.setMinimumWidth(0);
                   b.setPadding(dp(2), 0, dp(2), 0);
-                  b.setTextColor(0xFFFFFFFF);
+                  b.setTextColor(MainActivity.textColors());
                   b.setBackground(MainActivity.highlight());
                   b.setOnClickListener(v -> {
                       keepControls();
@@ -294,7 +338,9 @@ jobs:
               void open(String name, String url, boolean isLive) {
                   live = isLive;
                   title.setText(name);
-                  seek.setVisibility(live ? INVISIBLE : VISIBLE);
+                  // live TV has no timeline, seeking, pause, subtitle or speed buttons
+                  timelineRow.setVisibility(live ? GONE : VISIBLE);
+                  for (View v : vodOnly) v.setVisibility(live ? GONE : VISIBLE);
                   player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                           .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
                   player.setPlaybackSpeed(1f);
@@ -311,7 +357,7 @@ jobs:
 
               private void requestFocusIfIdle() {
                   if (bottom.getVisibility() != VISIBLE) requestFocus();
-                  else if (!bottom.hasFocus()) playButton.requestFocus();
+                  else if (!bottom.hasFocus()) mainButton().requestFocus();
               }
 
               void close() {
@@ -352,9 +398,11 @@ jobs:
                   boolean wasHidden = bottom.getVisibility() != VISIBLE;
                   top.setVisibility(VISIBLE);
                   bottom.setVisibility(VISIBLE);
-                  if (wasHidden) playButton.requestFocus();
+                  if (wasHidden) mainButton().requestFocus();
                   keepControls();
               }
+
+              private Button mainButton() { return live ? nextButton : playButton; }
 
               private void keepControls() {
                   handler.removeCallbacks(hide);
@@ -571,11 +619,13 @@ jobs:
           import android.app.Activity;
           import android.content.ActivityNotFoundException;
           import android.content.Intent;
+          import android.content.res.ColorStateList;
           import android.content.SharedPreferences;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.drawable.ColorDrawable;
           import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
           import android.graphics.drawable.StateListDrawable;
           import android.net.Uri;
           import android.os.Bundle;
@@ -616,7 +666,7 @@ jobs:
 
           public class MainActivity extends Activity {
               private static final int LIVE = 0, MOVIE = 1, SERIES = 2, SETTINGS = 3;
-              private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, FOCUS = 0xFFCC0000, CHOSEN = 0xFF3A3A3A;
+              private static final int BG = 0xFF0F0F0F, CHOSEN = 0xFF3A3A3A;
 
               private static class Item {
                   String name = "", id = "", category = "", icon = "", ext = "", url = "";
@@ -639,8 +689,9 @@ jobs:
               private final Button[] tabs = new Button[4];
               private LinearLayout main, browse;
               private ScrollView settings;
-              private ListView categoryList, itemList;
-              private Rows categoryRows, itemRows;
+              private LinearLayout chips;
+              private GridView itemList;
+              private Rows itemRows;
               private TextView title, status;
               private EditText serverBox, userBox, passBox;
 
@@ -681,18 +732,29 @@ jobs:
                   LinearLayout rail = new LinearLayout(this);
                   rail.setOrientation(LinearLayout.VERTICAL);
                   rail.setGravity(Gravity.CENTER_VERTICAL);
-                  rail.setBackgroundColor(PANEL);
+                  rail.setPadding(dp(6), 0, dp(6), 0);
                   String[] names = { "TV", "Movies", "Series", "Settings" };
+                  int[] icons = { R.drawable.ic_tv, R.drawable.ic_movie, R.drawable.ic_series, R.drawable.ic_settings };
                   for (int i = 0; i < 4; i++) {
                       final int index = i;
                       tabs[i] = button(names[i]);
+                      tabs[i].setGravity(Gravity.CENTER_VERTICAL);
+                      tabs[i].setPadding(dp(14), 0, dp(8), 0);
+                      tabs[i].setSingleLine(true);
+                      tabs[i].setCompoundDrawablesWithIntrinsicBounds(icons[i], 0, 0, 0);
+                      tabs[i].setCompoundDrawablePadding(dp(14));
                       tabs[i].setOnClickListener(v -> {
                           searchBox.setText("");
                           openTab(index);
                       });
-                      rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(56)));
+                      tabs[i].setOnFocusChangeListener((v, focused) -> rail.post(() -> {
+                          ViewGroup.LayoutParams p = rail.getLayoutParams();
+                          p.width = dp(rail.hasFocus() ? 170 : 116);
+                          rail.setLayoutParams(p);
+                      }));
+                      rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(52)));
                   }
-                  main.addView(rail, new LinearLayout.LayoutParams(dp(96), -1));
+                  main.addView(rail, new LinearLayout.LayoutParams(dp(116), -1));
 
                   LinearLayout content = new LinearLayout(this);
                   content.setOrientation(LinearLayout.VERTICAL);
@@ -716,20 +778,23 @@ jobs:
                   content.addView(status);
 
                   browse = new LinearLayout(this);
-                  categoryList = list();
-                  itemList = list();
-                  categoryRows = new Rows(false);
-                  itemRows = new Rows(true);
-                  categoryList.setAdapter(categoryRows);
+                  browse.setOrientation(LinearLayout.VERTICAL);
+                  chips = new LinearLayout(this);
+                  HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+                  chipScroll.setHorizontalScrollBarEnabled(false);
+                  chipScroll.addView(chips);
+                  browse.addView(chipScroll, new LinearLayout.LayoutParams(-1, -2));
+                  itemList = grid();
+                  itemRows = new Rows();
                   itemList.setAdapter(itemRows);
-                  categoryList.setOnItemClickListener((p, v, pos, id) -> chooseCategory(pos));
+                  LinearLayout.LayoutParams cards = new LinearLayout.LayoutParams(-1, 0, 1);
+                  cards.topMargin = dp(10);
+                  browse.addView(itemList, cards);
                   itemList.setOnItemClickListener((p, v, pos, id) -> chooseItem(pos));
                   itemList.setOnItemLongClickListener((p, v, pos, id) -> {
                       toggleFavorite(pos);
                       return true;
                   });
-                  browse.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 1));
-                  browse.addView(itemList, new LinearLayout.LayoutParams(0, -1, 2));
                   content.addView(browse, new LinearLayout.LayoutParams(-1, 0, 1));
 
                   LinearLayout form = new LinearLayout(this);
@@ -799,30 +864,72 @@ jobs:
                   return t;
               }
 
+              // Focused buttons turn white with dark text, chosen ones stay grey.
               static Drawable highlight() {
                   StateListDrawable d = new StateListDrawable();
-                  d.addState(new int[] { android.R.attr.state_pressed }, new ColorDrawable(FOCUS));
-                  d.addState(new int[] { android.R.attr.state_focused }, new ColorDrawable(FOCUS));
-                  d.addState(new int[] { android.R.attr.state_selected }, new ColorDrawable(CHOSEN));
-                  d.addState(new int[0], new ColorDrawable(0));
+                  d.addState(new int[] { android.R.attr.state_pressed }, round(0xFFFFFFFF));
+                  d.addState(new int[] { android.R.attr.state_focused }, round(0xFFFFFFFF));
+                  d.addState(new int[] { android.R.attr.state_selected }, round(CHOSEN));
+                  d.addState(new int[0], round(0));
                   return d;
+              }
+
+              private static GradientDrawable round(int color) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(40);
+                  return g;
+              }
+
+              static ColorStateList textColors() {
+                  return new ColorStateList(new int[][] {
+                          { android.R.attr.state_pressed }, { android.R.attr.state_focused }, {} },
+                          new int[] { 0xFF0F0F0F, 0xFF0F0F0F, 0xFFFFFFFF });
               }
 
               private Button button(String label) {
                   Button b = new Button(this);
                   b.setText(label);
                   b.setAllCaps(false);
-                  b.setTextColor(0xFFFFFFFF);
+                  b.setTextColor(textColors());
                   b.setBackground(highlight());
+                  b.setStateListAnimator(null);
                   return b;
               }
 
-              private ListView list() {
-                  ListView l = new ListView(this);
-                  l.setSelector(new ColorDrawable(0x99CC0000));
-                  l.setDivider(null);
-                  l.setPadding(dp(4), 0, dp(4), 0);
-                  return l;
+              private GridView grid() {
+                  GridView g = new GridView(this);
+                  g.setNumColumns(GridView.AUTO_FIT);
+                  g.setColumnWidth(dp(160));
+                  g.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+                  g.setHorizontalSpacing(dp(10));
+                  g.setVerticalSpacing(dp(12));
+                  GradientDrawable frame = new GradientDrawable();
+                  frame.setStroke(dp(3), 0xFFFFFFFF);
+                  frame.setCornerRadius(dp(8));
+                  g.setSelector(frame);
+                  g.setDrawSelectorOnTop(true);
+                  return g;
+              }
+
+              // The category chips above the cards.
+              private void showChips(List<Item> categories, int chosen) {
+                  if (chips.getTag() != categories) {
+                      chips.removeAllViews();
+                      chips.setTag(categories);
+                      for (int i = 0; i < categories.size(); i++) {
+                          final int index = i;
+                          Button chip = button(categories.get(i).name);
+                          chip.setOnClickListener(v -> {
+                              searchBox.setText("");
+                              chooseCategory(index);
+                          });
+                          LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(40));
+                          p.rightMargin = dp(8);
+                          chips.addView(chip, p);
+                      }
+                  }
+                  for (int i = 0; i < chips.getChildCount(); i++) chips.getChildAt(i).setSelected(i == chosen);
               }
 
               private EditText field(LinearLayout parent, String hint, String value, int type) {
@@ -855,13 +962,13 @@ jobs:
                   title.setText(new String[] { "TV Channels", "Movies", "Series" }[index]);
                   Section s = sections[index];
                   if (s.items == null) {
-                      categoryRows.show(new ArrayList<>(), -1);
+                      showChips(new ArrayList<>(), -1);
                       itemRows.show(new ArrayList<>(), -1);
                       if (!hasSource()) status.setText("Please add Xtream login or M3U playlist in Settings");
                       else if (!m3u.isEmpty()) loadM3u();
                       else load(index);
                   } else {
-                      categoryRows.show(s.categories, s.category);
+                      showChips(s.categories, s.category);
                       chooseCategory(s.category);
                   }
               }
@@ -1145,7 +1252,7 @@ jobs:
                   openSeries = null;
                   openSeason = null;
                   status.setText("");
-                  categoryRows.show(s.categories, position);
+                  showChips(s.categories, position);
                   String id = s.categories.get(position).id;
                   // a search looks through the whole tab
                   String query = searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
@@ -1294,15 +1401,10 @@ jobs:
               }
 
               private class Rows extends BaseAdapter {
-                  private final boolean withIcon;
                   List<Item> data = new ArrayList<>();
-                  private int chosen = -1;
 
-                  Rows(boolean withIcon) { this.withIcon = withIcon; }
-
-                  void show(List<Item> items, int chosen) {
-                      this.data = items;
-                      this.chosen = chosen;
+                  void show(List<Item> items, int unused) {
+                      data = items;
                       notifyDataSetChanged();
                   }
 
@@ -1312,37 +1414,29 @@ jobs:
 
                   @Override
                   public View getView(int position, View view, ViewGroup group) {
-                      LinearLayout row = (LinearLayout) view;
-                      if (row == null) {
-                          row = new LinearLayout(MainActivity.this);
-                          row.setGravity(Gravity.CENTER_VERTICAL);
-                          row.setPadding(dp(8), dp(6), dp(8), dp(6));
-                          row.setMinimumHeight(dp(48));
-                          if (withIcon) {
-                              ImageView image = new ImageView(MainActivity.this);
-                              LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(48), dp(48));
-                              p.rightMargin = dp(12);
-                              row.addView(image, p);
-                          }
-                          TextView label = text(16);
-                          label.setMaxLines(2);
+                      LinearLayout card = (LinearLayout) view;
+                      if (card == null) {
+                          card = new LinearLayout(MainActivity.this);
+                          card.setOrientation(LinearLayout.VERTICAL);
+                          card.setPadding(dp(4), dp(4), dp(4), dp(4));
+                          ImageView image = new ImageView(MainActivity.this);
+                          image.setBackground(round(0xFF272727));
+                          image.setPadding(dp(4), dp(4), dp(4), dp(4));
+                          card.addView(image, new LinearLayout.LayoutParams(-1, dp(100)));
+                          TextView label = text(14);
+                          label.setLines(2);
                           label.setEllipsize(TextUtils.TruncateAt.END);
-                          row.addView(label);
+                          label.setPadding(dp(2), dp(4), dp(2), 0);
+                          card.addView(label);
                       }
                       Item item = data.get(position);
-                      row.setBackgroundColor(position == chosen ? CHOSEN : 0);
-                      TextView label = (TextView) row.getChildAt(row.getChildCount() - 1);
-                      String shownName = withIcon && tab == LIVE ? (position + 1) + ".  " + item.name : item.name;
-                      if (withIcon && openSeries == null && tab != SETTINGS
+                      String shownName = tab == LIVE ? (position + 1) + ".  " + item.name : item.name;
+                      if (openSeries == null && tab != SETTINGS
                               && prefs.getStringSet(favoriteName(tab), new HashSet<>()).contains(favoriteKey(item)))
                           shownName = "\u2605 " + shownName;
-                      label.setText(shownName);
-                      if (withIcon) {
-                          ImageView image = (ImageView) row.getChildAt(0);
-                          image.setVisibility(item.icon.startsWith("http") ? View.VISIBLE : View.GONE);
-                          loadImage(image, item.icon);
-                      }
-                      return row;
+                      ((TextView) card.getChildAt(1)).setText(shownName);
+                      loadImage((ImageView) card.getChildAt(0), item.icon);
+                      return card;
                   }
               }
 
@@ -1352,7 +1446,7 @@ jobs:
                   Bitmap cached = cache.get(address);
                   view.setImageBitmap(cached);
                   if (cached != null || !address.startsWith("http")) return;
-                  int size = dp(48);
+                  int size = dp(120);
                   images.execute(() -> {
                       if (!address.equals(view.getTag())) return;
                       try {
@@ -1363,6 +1457,7 @@ jobs:
                           o.inSampleSize = 1;
                           while (Math.max(o.outWidth, o.outHeight) / (o.inSampleSize * 2) >= size) o.inSampleSize *= 2;
                           o.inJustDecodeBounds = false;
+                          o.inPreferredConfig = Bitmap.Config.RGB_565;
                           Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, o);
                           if (bitmap == null) return;
                           cache.put(address, bitmap);
