@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 5
-                  versionName "5.0"
+                  versionCode 6
+                  versionName "3.1"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -83,800 +83,371 @@ jobs:
           </manifest>
           EOF_FILE
           mkdir -p app/src/main/java/com/example/iptv
-          cat > app/src/main/java/com/example/iptv/Item.java <<'EOF_FILE'
-          package com.example.iptv;
-
-          import java.util.List;
-          import org.json.JSONException;
-          import org.json.JSONObject;
-
-          /** A channel, movie, series, season, episode or category. */
-          class Item {
-              static final int LIVE = 0, MOVIE = 1, SERIES = 2, EPISODE = 3;
-              String name = "", id = "", category = "", icon = "", ext = "", url = "";
-              int kind;
-              long position;
-              List<Item> children;
-
-              Item() {}
-
-              Item(String name, String id) {
-                  this.name = name;
-                  this.id = id;
-              }
-
-              String key() { return kind + ":" + (url.isEmpty() ? id : url); }
-
-              JSONObject toJson() throws JSONException {
-                  return new JSONObject().put("n", name).put("i", id).put("c", icon).put("e", ext)
-                          .put("u", url).put("k", kind).put("p", position);
-              }
-
-              static Item fromJson(JSONObject o) {
-                  Item item = new Item(o.optString("n"), o.optString("i"));
-                  item.icon = o.optString("c");
-                  item.ext = o.optString("e");
-                  item.url = o.optString("u");
-                  item.kind = o.optInt("k");
-                  item.position = o.optLong("p");
-                  return item;
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/iptv
           cat > app/src/main/java/com/example/iptv/MainActivity.java <<'EOF_FILE'
           package com.example.iptv;
 
           import android.app.Activity;
-          import android.app.AlertDialog;
           import android.content.ActivityNotFoundException;
           import android.content.Intent;
           import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
           import android.net.Uri;
           import android.os.Bundle;
-          import android.os.Handler;
-          import android.os.Looper;
           import android.text.Editable;
           import android.text.InputType;
-          import android.text.TextUtils;
           import android.text.TextWatcher;
+          import android.text.TextUtils;
+          import android.util.JsonReader;
+          import android.util.JsonToken;
+          import android.util.LruCache;
           import android.view.Gravity;
           import android.view.KeyEvent;
           import android.view.View;
           import android.view.ViewGroup;
-          import android.view.ViewParent;
-          import android.view.WindowManager;
           import android.view.inputmethod.EditorInfo;
+          import android.view.WindowManager;
           import android.widget.*;
+          import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
           import java.util.ArrayList;
+          import java.util.Collections;
           import java.util.HashSet;
+          import java.util.Iterator;
           import java.util.List;
           import java.util.Locale;
           import java.util.Set;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
           import org.json.JSONArray;
-          import org.json.JSONException;
+          import org.json.JSONObject;
 
-          public class MainActivity extends Activity implements PlayerScreen.Host {
-              private static final int SEARCH = 0, HOME = 1, LIVE = 2, MOVIES = 3, SERIES = 4, FAVORITES = 5, SETTINGS = 6;
-              private static final int PICK_FILE = 1;
-              private static final String FAV = "*fav*";
-              private static final String[] NAMES = { "Search", "Home", "Live TV", "Movies", "Series", "Favorites", "Settings" };
+          public class MainActivity extends Activity {
+              private static final int LIVE = 0, MOVIE = 1, SERIES = 2, SETTINGS = 3;
+              private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, ACCENT = 0xFF40A9FF, CHOSEN = 0xFF3A3A3A;
 
+              private static class Item {
+                  String name = "", id = "", category = "", icon = "", ext = "", url = "";
+                  List<Item> children;
+                  Item() {}
+                  Item(String name, String id) { this.name = name; this.id = id; }
+              }
+
+              private static class Section {
+                  List<Item> categories, items;
+                  int category;
+                  boolean loading;
+              }
+
+              private final Section[] sections = { new Section(), new Section(), new Section() };
               private final ExecutorService network = Executors.newFixedThreadPool(2);
-              private final Handler handler = new Handler(Looper.getMainLooper());
-              private final Source.Library[] libraries = new Source.Library[3];
-              private final boolean[] loading = new boolean[3];
-              private final int[] chosen = new int[3];
+              private final ExecutorService images = Executors.newFixedThreadPool(2);
+              private LruCache<String, Bitmap> cache;
 
-              private Ui ui;
-              private SharedPreferences prefs;
-              private Source source;
-              private int page = HOME, account = 0, request = 0, guideRequest = 0;
+              private final Button[] tabs = new Button[4];
+              private LinearLayout main, browse;
+              private ScrollView settings;
+              private ListView categoryList, itemList;
+              private Rows categoryRows, itemRows;
+              private TextView title, status;
+              private EditText serverBox, userBox, passBox;
 
-              private FrameLayout root;
-              private LinearLayout rail, content;
-              private final Button[] menu = new Button[7];
-              private View lastFocus, splash;
+              private static final int PICK_FILE = 1;
+              private static final String FAVORITES = "*favorites*";
 
-              // widgets of the current page
-              private TextView status;
-              private EditText searchBox;
-              private LinearLayout searchResults;
-              private GridView grid;
-              private CardAdapter cards;
-              private LinearLayout chips;
-              private ListView categoryList, channelList;
-              private ChannelAdapter channels;
-              private View previewBox;
-              private TextView previewName, guide;
-              private Item openSeries, openSeason;
-              private List<Item> seasons;
-
-              // player
               private PlayerScreen screen;
-              private List<Item> queue = new ArrayList<>();
+              private View splash;
+              private EditText searchBox, m3uBox;
+              private String m3u = "";
+              private List<Item> queue;
               private int queueIndex;
-              private Item playing;
-              private LinearLayout osd;
-              private ListView osdList;
-              private TextView osdCategory;
-              private ChannelAdapter osdChannels;
-              private int osdIndex;
-              private String typed = "";
-              private TextView typedView;
+
+              private SharedPreferences prefs;
+              private String server = "", user = "", pass = "";
+              private int tab = LIVE, account = 0, seriesRequest = 0;
+              private Item openSeries, openSeason;
+              private List<Item> seasonList;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  ui = new Ui(this);
                   prefs = getPreferences(MODE_PRIVATE);
-                  source = new Source(prefs.getString("server", ""), prefs.getString("user", ""),
-                          prefs.getString("pass", ""), prefs.getString("m3u", ""));
+                  server = prefs.getString("server", "");
+                  user = prefs.getString("user", "");
+                  pass = prefs.getString("pass", "");
+                  m3u = prefs.getString("m3u", "");
+                  cache = new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 16)) {
+                      @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
+                  };
 
-                  root = new FrameLayout(this);
-                  root.setBackgroundColor(Ui.BG);
-
-                  LinearLayout main = new LinearLayout(this);
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(BG);
+                  main = new LinearLayout(this);
                   root.addView(main);
-                  rail = new LinearLayout(this);
+
+                  LinearLayout rail = new LinearLayout(this);
                   rail.setOrientation(LinearLayout.VERTICAL);
                   rail.setGravity(Gravity.CENTER_VERTICAL);
-                  rail.setBackgroundColor(Ui.PANEL);
-                  rail.setPadding(ui.dp(12), ui.dp(16), ui.dp(8), ui.dp(16));
-                  int[] icons = { R.drawable.ic_search, R.drawable.ic_home, R.drawable.ic_tv, R.drawable.ic_movie,
-                          R.drawable.ic_series, R.drawable.ic_favorite, R.drawable.ic_settings };
-                  for (int i = 0; i < menu.length; i++) {
+                  rail.setBackgroundColor(PANEL);
+                  String[] names = { "TV", "Movies", "Series", "Settings" };
+                  for (int i = 0; i < 4; i++) {
                       final int index = i;
-                      Button b = ui.button("");
-                      b.setGravity(Gravity.CENTER_VERTICAL);
-                      b.setSingleLine(true);
-                      b.setCompoundDrawablesWithIntrinsicBounds(icons[i], 0, 0, 0);
-                      b.setCompoundDrawablePadding(ui.dp(14));
-                      b.setPadding(ui.dp(10), 0, ui.dp(8), 0);
-                      b.setContentDescription(NAMES[i]);
-                      b.setOnClickListener(v -> {
-                          show(index);
-                          focusContent();
+                      tabs[i] = button(names[i]);
+                      tabs[i].setOnClickListener(v -> {
+                          searchBox.setText("");
+                          openTab(index);
                       });
-                      b.setOnFocusChangeListener((v, focused) -> rail.post(this::sizeRail));
-                      menu[i] = b;
-                      rail.addView(b, new LinearLayout.LayoutParams(-1, 0, 1));
+                      rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(56)));
                   }
-                  main.addView(rail, new LinearLayout.LayoutParams(ui.dp(64), -1));
+                  main.addView(rail, new LinearLayout.LayoutParams(dp(96), -1));
 
-                  // wide margins keep text inside the visible area of TVs that overscan
-                  content = new LinearLayout(this);
+                  LinearLayout content = new LinearLayout(this);
                   content.setOrientation(LinearLayout.VERTICAL);
-                  content.setPadding(ui.dp(20), ui.dp(27), ui.dp(40), ui.dp(24));
+                  content.setPadding(dp(12), dp(8), dp(12), dp(8));
                   main.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
-
-                  screen = new PlayerScreen(this, this);
-                  screen.setVisibility(View.GONE);
-                  root.addView(screen);
-                  buildOsd();
-
-                  typedView = ui.text(40);
-                  typedView.setBackgroundColor(0xCC000000);
-                  typedView.setPadding(ui.dp(24), ui.dp(8), ui.dp(24), ui.dp(8));
-                  typedView.setVisibility(View.GONE);
-                  FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-                  corner.setMargins(0, ui.dp(40), ui.dp(48), 0);
-                  root.addView(typedView, corner);
-
-                  buildSplash();
-                  setContentView(root);
-                  show(source.isEmpty() ? SETTINGS : HOME);
-                  handler.postDelayed(() -> {
-                      root.removeView(splash);
-                      splash = null;
-                      focusContent();
-                  }, 1500);
-              }
-
-              private void buildSplash() {
-                  LinearLayout intro = new LinearLayout(this);
-                  intro.setOrientation(LinearLayout.VERTICAL);
-                  intro.setGravity(Gravity.CENTER);
-                  intro.setBackgroundColor(Ui.BG);
-                  intro.setClickable(true);
-                  ImageView logo = new ImageView(this);
-                  logo.setImageResource(R.drawable.logo);
-                  intro.addView(logo, new LinearLayout.LayoutParams(ui.dp(140), ui.dp(140)));
-                  TextView name = ui.text(30);
-                  name.setText("IPTV Player");
-                  name.setGravity(Gravity.CENTER);
-                  intro.addView(name);
-                  logo.setAlpha(0f);
-                  logo.animate().alpha(1f).setDuration(600);
-                  splash = intro;
-                  root.addView(intro);
-              }
-
-              // ---------- sidebar and focus ----------
-
-              private void sizeRail() {
-                  boolean wide = rail.hasFocus();
-                  ViewGroup.LayoutParams p = rail.getLayoutParams();
-                  p.width = ui.dp(wide ? 190 : 64);
-                  rail.setLayoutParams(p);
-                  for (int i = 0; i < menu.length; i++) menu[i].setText(wide ? NAMES[i] : "");
-              }
-
-              private static boolean inside(View view, View parent) {
-                  while (view != null) {
-                      if (view == parent) return true;
-                      ViewParent up = view.getParent();
-                      view = up instanceof View ? (View) up : null;
-                  }
-                  return false;
-              }
-
-              private void focusContent() {
-                  if (lastFocus != null && lastFocus.isShown() && inside(lastFocus, content)) {
-                      lastFocus.requestFocus();
-                  } else if (page == LIVE && channels != null && channels.getCount() > 0) {
-                      channelList.requestFocus();
-                  } else if ((page == MOVIES || page == SERIES) && cards.getCount() > 0) {
-                      grid.requestFocus();
-                  } else {
-                      ArrayList<View> targets = content.getFocusables(View.FOCUS_DOWN);
-                      if (!targets.isEmpty()) targets.get(0).requestFocus();
-                      else menu[page].requestFocus();
-                  }
-              }
-
-              // ---------- pages ----------
-
-              private void show(int next) {
-                  closePlayer();
-                  page = next;
-                  request++;
-                  lastFocus = null;
-                  openSeries = null;
-                  openSeason = null;
-                  grid = null;
-                  cards = null;
-                  chips = null;
-                  channels = null;
-                  channelList = null;
-                  categoryList = null;
-                  searchBox = null;
-                  searchResults = null;
-                  for (int i = 0; i < menu.length; i++) menu[i].setSelected(i == next);
-                  content.removeAllViews();
-
-                  TextView title = ui.text(26);
-                  title.setText(NAMES[next]);
-                  content.addView(title);
-                  status = ui.text(16);
-                  status.setTextColor(0xFFBBBBBB);
-                  content.addView(status);
-
-                  if (next == SETTINGS) {
-                      settingsPage();
-                  } else if (source.isEmpty()) {
-                      status.setText("Add an Xtream login or M3U playlist in Settings");
-                  } else if (next == HOME) {
-                      homePage();
-                  } else if (next == FAVORITES) {
-                      favoritesPage();
-                  } else if (next == SEARCH) {
-                      searchPage();
-                  } else {
-                      int kind = next - LIVE;
-                      if (next == LIVE) livePage(); else gridPage();
-                      if (libraries[kind] == null) load(kind); else fill(kind);
-                  }
-              }
-
-              private void load(int kind) {
-                  status.setText("Loading...");
-                  boolean m3u = !source.isXtream();
-                  int slot = m3u ? 0 : kind;
-                  if (loading[slot]) return;
-                  loading[slot] = true;
-                  int forAccount = account;
-                  Source from = source;
-                  network.execute(() -> {
-                      try {
-                          List<Source.Library> result = new ArrayList<>();
-                          if (m3u) result.addAll(from.playlist(this));
-                          else result.add(from.xtream(kind));
-                          for (Source.Library library : result) {
-                              library.categories.add(0, new Item("All", ""));
-                              library.categories.add(1, new Item("★ Favorites", FAV));
-                          }
-                          runOnUiThread(() -> {
-                              if (forAccount != account) return;
-                              loading[slot] = false;
-                              for (int i = 0; i < result.size(); i++) {
-                                  int target = m3u ? i : kind;
-                                  libraries[target] = result.get(i);
-                                  chosen[target] = !m3u && result.get(i).categories.size() > 2 ? 2 : 0;
-                              }
-                              status.setText("");
-                              if (page >= LIVE && page <= SERIES && libraries[page - LIVE] != null) {
-                                  fill(page - LIVE);
-                                  if (!rail.hasFocus()) focusContent();
-                              } else if (page == SEARCH) {
-                                  search();
-                              }
-                          });
-                      } catch (Exception | OutOfMemoryError e) {
-                          runOnUiThread(() -> {
-                              if (forAccount != account) return;
-                              loading[slot] = false;
-                              status.setText("Could not load. Check Settings and try again.");
-                          });
-                      }
-                  });
-              }
-
-              private List<Item> inCategory(int kind, int index) {
-                  Source.Library library = libraries[kind];
-                  String id = library.categories.get(index).id;
-                  Set<String> favorite = new HashSet<>();
-                  for (Item item : stored("favs")) favorite.add(item.key());
-                  List<Item> result = new ArrayList<>();
-                  for (Item item : library.items)
-                      if (index == 0 || (FAV.equals(id) ? favorite.contains(item.key()) : id.equals(item.category)))
-                          result.add(item);
-                  return result;
-              }
-
-              private void fill(int kind) {
-                  status.setText("");
-                  if (kind == Item.LIVE) {
-                      categoryList.setAdapter(new TextAdapter(libraries[kind].categories));
-                      categoryList.setItemChecked(chosen[kind], true);
-                      categoryList.setSelection(chosen[kind]);
-                      channels.show(inCategory(kind, chosen[kind]));
-                  } else {
-                      chips.removeAllViews();
-                      List<Item> categories = libraries[kind].categories;
-                      for (int i = 0; i < categories.size(); i++) {
-                          final int index = i;
-                          Button chip = ui.button(categories.get(i).name);
-                          chip.setSelected(i == chosen[kind]);
-                          chip.setOnClickListener(v -> {
-                              chosen[kind] = index;
-                              openSeries = null;
-                              openSeason = null;
-                              status.setText("");
-                              for (int j = 0; j < chips.getChildCount(); j++) chips.getChildAt(j).setSelected(j == index);
-                              cards.show(inCategory(kind, index));
-                          });
-                          LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, ui.dp(42));
-                          p.rightMargin = ui.dp(8);
-                          chips.addView(chip, p);
-                      }
-                      cards.show(inCategory(kind, chosen[kind]));
-                  }
-              }
-
-              // ---------- live TV: categories, channels, preview and programme guide ----------
-
-              private ListView list() {
-                  ListView l = new ListView(this);
-                  l.setSelector(ui.ring());
-                  l.setDrawSelectorOnTop(true);
-                  l.setDivider(null);
-                  return l;
-              }
-
-              private void livePage() {
-                  LinearLayout split = new LinearLayout(this);
-                  content.addView(split, new LinearLayout.LayoutParams(-1, 0, 1));
-
-                  categoryList = list();
-                  categoryList.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-                  categoryList.setOnItemClickListener((p, v, pos, id) -> {
-                      chosen[Item.LIVE] = pos;
-                      categoryList.setItemChecked(pos, true);
-                      channels.show(inCategory(Item.LIVE, pos));
-                      channelList.setSelection(0);
-                  });
-                  split.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 3));
-
-                  channelList = list();
-                  channels = new ChannelAdapter();
-                  channelList.setAdapter(channels);
-                  // first OK plays in the preview, a second OK goes full screen
-                  channelList.setOnItemClickListener((p, v, pos, id) -> {
-                      Item item = channels.data.get(pos);
-                      if (screen.getVisibility() == View.VISIBLE && playing != null && playing.key().equals(item.key()))
-                          fullScreen();
-                      else
-                          preview(channels.data, pos);
-                  });
-                  channelList.setOnItemLongClickListener((p, v, pos, id) -> {
-                      toggleFavorite(channels.data.get(pos));
-                      channels.notifyDataSetChanged();
-                      return true;
-                  });
-                  LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -1, 5);
-                  middle.leftMargin = ui.dp(10);
-                  split.addView(channelList, middle);
-
-                  LinearLayout side = new LinearLayout(this);
-                  side.setOrientation(LinearLayout.VERTICAL);
-                  previewBox = new View(this);
-                  previewBox.setBackgroundColor(0xFF000000);
-                  side.addView(previewBox, new LinearLayout.LayoutParams(-1, ui.dp(160)));
-                  previewName = ui.text(18);
-                  previewName.setText("Press OK on a channel to preview");
-                  previewName.setPadding(0, ui.dp(8), 0, ui.dp(8));
-                  side.addView(previewName);
-                  guide = ui.text(15);
-                  side.addView(guide);
-                  LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -1, 5);
-                  right.leftMargin = ui.dp(14);
-                  split.addView(side, right);
-              }
-
-              private void preview(List<Item> list, int position) {
-                  queue = new ArrayList<>(list);
-                  queueIndex = position;
-                  placePreview();
-                  start();
-              }
-
-              // Moves the one player into the small window, which keeps low-end devices light.
-              private void placePreview() {
-                  int[] box = new int[2], base = new int[2];
-                  previewBox.getLocationInWindow(box);
-                  root.getLocationInWindow(base);
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(previewBox.getWidth(), previewBox.getHeight());
-                  p.leftMargin = box[0] - base[0];
-                  p.topMargin = box[1] - base[1];
-                  screen.setLayoutParams(p);
-                  screen.setPreview(true);
-              }
-
-              private void showGuide(Item item) {
-                  previewName.setText(item.name);
-                  int mine = ++guideRequest;
-                  if (!source.isXtream()) {
-                      guide.setText("No programme guide for M3U playlists");
-                      return;
-                  }
-                  guide.setText("Loading guide...");
-                  Source from = source;
-                  network.execute(() -> {
-                      String text;
-                      try {
-                          text = from.guide(item);
-                      } catch (Exception e) {
-                          text = "";
-                      }
-                      String result = text.isEmpty() ? "No programme information" : text;
-                      runOnUiThread(() -> {
-                          if (mine == guideRequest) guide.setText(result);
-                      });
-                  });
-              }
-
-              // ---------- movies and series ----------
-
-              private void gridPage() {
-                  chips = new LinearLayout(this);
-                  chips.setPadding(ui.dp(4), ui.dp(6), ui.dp(4), ui.dp(6));
-                  HorizontalScrollView scroll = new HorizontalScrollView(this);
-                  scroll.setHorizontalScrollBarEnabled(false);
-                  scroll.addView(chips);
-                  content.addView(scroll);
-
-                  grid = new GridView(this);
-                  grid.setNumColumns(GridView.AUTO_FIT);
-                  grid.setColumnWidth(ui.dp(150));
-                  grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-                  grid.setVerticalSpacing(ui.dp(8));
-                  grid.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8));
-                  grid.setClipToPadding(false);
-                  grid.setSelector(ui.ring());
-                  grid.setDrawSelectorOnTop(true);
-                  cards = new CardAdapter();
-                  grid.setAdapter(cards);
-                  grid.setOnItemClickListener((p, v, pos, id) -> openCard(pos));
-                  grid.setOnItemLongClickListener((p, v, pos, id) -> {
-                      if (openSeries == null) {
-                          toggleFavorite(cards.data.get(pos));
-                          cards.notifyDataSetChanged();
-                      }
-                      return true;
-                  });
-                  content.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
-              }
-
-              private void openCard(int position) {
-                  Item item = cards.data.get(position);
-                  if (item.children != null) {
-                      openSeason = item;
-                      status.setText(openSeries.name + " / " + item.name);
-                      cards.show(item.children);
-                      grid.setSelection(0);
-                  } else if (item.kind == Item.SERIES) {
-                      openSeriesItem(item);
-                  } else {
-                      play(cards.data, position);
-                  }
-              }
-
-              private void openSeriesItem(Item series) {
-                  int mine = ++request;
-                  status.setText("Loading...");
-                  Source from = source;
-                  network.execute(() -> {
-                      try {
-                          List<Item> result = from.seasons(series);
-                          runOnUiThread(() -> {
-                              if (mine != request) return;
-                              if (result.isEmpty()) {
-                                  status.setText("No episodes found");
-                                  return;
-                              }
-                              openSeries = series;
-                              seasons = result;
-                              status.setText(series.name);
-                              cards.show(result);
-                              grid.setSelection(0);
-                              grid.requestFocus();
-                          });
-                      } catch (Exception | OutOfMemoryError e) {
-                          runOnUiThread(() -> {
-                              if (mine == request) status.setText("Could not load episodes");
-                          });
-                      }
-                  });
-              }
-
-              // ---------- home, favorites, search ----------
-
-              private LinearLayout scrollingColumn() {
-                  LinearLayout column = new LinearLayout(this);
-                  column.setOrientation(LinearLayout.VERTICAL);
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.addView(column);
-                  content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-                  return column;
-              }
-
-              /** One horizontal sliding row of cards. */
-              private void addRow(LinearLayout parent, String heading, List<Item> items) {
-                  if (items.isEmpty()) return;
-                  TextView title = ui.text(20);
-                  title.setText(heading);
-                  title.setPadding(0, ui.dp(10), 0, ui.dp(4));
-                  parent.addView(title);
-                  LinearLayout row = new LinearLayout(this);
-                  row.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
-                  row.setClipToPadding(false);
-                  int count = Math.min(items.size(), 20);
-                  for (int i = 0; i < count; i++) {
-                      final int index = i;
-                      Item item = items.get(i);
-                      LinearLayout card = ui.card();
-                      card.setFocusable(true);
-                      card.setClickable(true);
-                      ui.zoom(card);
-                      ui.fillCard(card, item.name, item.icon);
-                      card.setOnClickListener(v -> openFromRow(items, index));
-                      card.setOnLongClickListener(v -> {
-                          toggleFavorite(item);
-                          return true;
-                      });
-                      row.addView(card, new LinearLayout.LayoutParams(ui.dp(150), -2));
-                  }
-                  HorizontalScrollView scroll = new HorizontalScrollView(this);
-                  scroll.setHorizontalScrollBarEnabled(false);
-                  scroll.addView(row);
-                  parent.addView(scroll);
-              }
-
-              private void openFromRow(List<Item> items, int position) {
-                  Item item = items.get(position);
-                  if (item.kind == Item.SERIES) {
-                      show(SERIES);
-                      Item series = item;
-                      // wait for the library, then open the chosen series
-                      handler.post(new Runnable() {
-                          final int mine = request;
-                          @Override public void run() {
-                              if (page != SERIES || mine != request) return;
-                              if (libraries[Item.SERIES] == null) handler.postDelayed(this, 300);
-                              else openSeriesItem(series);
-                          }
-                      });
-                      return;
-                  }
-                  List<Item> same = new ArrayList<>();
-                  for (Item other : items) if (other.kind == item.kind) same.add(other);
-                  play(same, same.indexOf(item));
-              }
-
-              private void homePage() {
-                  LinearLayout column = scrollingColumn();
-                  List<Item> recent = stored("recent");
-                  List<Item> favorite = stored("favs");
-
-                  LinearLayout hero = new LinearLayout(this);
-                  hero.setGravity(Gravity.CENTER_VERTICAL);
-                  hero.setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(16));
-                  hero.setBackground(ui.background(Ui.PANEL));
-                  hero.setFocusable(true);
-                  hero.setClickable(true);
-                  ImageView picture = new ImageView(this);
-                  hero.addView(picture, new LinearLayout.LayoutParams(ui.dp(120), ui.dp(90)));
-                  TextView words = ui.text(22);
-                  words.setPadding(ui.dp(20), 0, 0, 0);
-                  words.setMaxLines(3);
-                  words.setEllipsize(TextUtils.TruncateAt.END);
-                  hero.addView(words);
-                  if (recent.isEmpty()) {
-                      picture.setImageResource(R.drawable.logo);
-                      words.setText("Start watching\nPress OK to open Live TV");
-                      hero.setOnClickListener(v -> {
-                          show(LIVE);
-                          focusContent();
-                      });
-                  } else {
-                      ui.load(picture, recent.get(0).icon);
-                      words.setText("Watch again\n" + recent.get(0).name);
-                      hero.setOnClickListener(v -> openFromRow(recent, 0));
-                  }
-                  column.addView(hero, new LinearLayout.LayoutParams(-1, -2));
-
-                  addRow(column, "Continue Watching", recent);
-                  addRow(column, "Favorite Channels", ofKind(favorite, Item.LIVE));
-                  addRow(column, "Favorite Movies", ofKind(favorite, Item.MOVIE));
-                  addRow(column, "Favorite Series", ofKind(favorite, Item.SERIES));
-
-                  TextView browse = ui.text(20);
-                  browse.setText("Browse");
-                  browse.setPadding(0, ui.dp(14), 0, ui.dp(8));
-                  column.addView(browse);
-                  LinearLayout row = new LinearLayout(this);
-                  for (int target = LIVE; target <= SERIES; target++) {
-                      final int index = target;
-                      Button b = ui.button(NAMES[target]);
-                      ui.zoom(b);
-                      b.setOnClickListener(v -> {
-                          show(index);
-                          focusContent();
-                      });
-                      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ui.dp(160), ui.dp(70));
-                      p.rightMargin = ui.dp(12);
-                      row.addView(b, p);
-                  }
-                  column.addView(row);
-              }
-
-              private static List<Item> ofKind(List<Item> items, int kind) {
-                  List<Item> result = new ArrayList<>();
-                  for (Item item : items) if (item.kind == kind) result.add(item);
-                  return result;
-              }
-
-              private void favoritesPage() {
-                  LinearLayout column = scrollingColumn();
-                  List<Item> favorite = stored("favs");
-                  if (favorite.isEmpty()) status.setText("Hold OK on a channel, movie or series to add it here");
-                  addRow(column, "Channels", ofKind(favorite, Item.LIVE));
-                  addRow(column, "Movies", ofKind(favorite, Item.MOVIE));
-                  addRow(column, "Series", ofKind(favorite, Item.SERIES));
-                  addRow(column, "Episodes", ofKind(favorite, Item.EPISODE));
-              }
-
-              private void searchPage() {
-                  searchBox = field(content, "Type a name and press Done", "", 0);
-                  searchResults = scrollingColumn();
+                  title = text(20);
+                  status = text(14);
+                  LinearLayout header = new LinearLayout(this);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                  searchBox = field(header, "Search", "", 0);
+                  searchBox.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
                   searchBox.addTextChangedListener(new TextWatcher() {
                       @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) {}
                       @Override public void onTextChanged(CharSequence t, int a, int b, int c) {}
-                      @Override public void afterTextChanged(Editable t) { search(); }
+                      @Override public void afterTextChanged(Editable t) {
+                          if (tab != SETTINGS) chooseCategory(sections[tab].category);
+                      }
                   });
+                  content.addView(header);
+                  content.addView(status);
+
+                  browse = new LinearLayout(this);
+                  categoryList = list();
+                  itemList = list();
+                  categoryRows = new Rows(false);
+                  itemRows = new Rows(true);
+                  categoryList.setAdapter(categoryRows);
+                  itemList.setAdapter(itemRows);
+                  categoryList.setOnItemClickListener((p, v, pos, id) -> chooseCategory(pos));
+                  itemList.setOnItemClickListener((p, v, pos, id) -> chooseItem(pos));
+                  itemList.setOnItemLongClickListener((p, v, pos, id) -> {
+                      toggleFavorite(pos);
+                      return true;
+                  });
+                  browse.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 1));
+                  browse.addView(itemList, new LinearLayout.LayoutParams(0, -1, 2));
+                  content.addView(browse, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  LinearLayout form = new LinearLayout(this);
+                  form.setOrientation(LinearLayout.VERTICAL);
+                  serverBox = field(form, "Server URL (http://example.com:8080)", server, InputType.TYPE_TEXT_VARIATION_URI);
+                  userBox = field(form, "Username", user, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                  passBox = field(form, "Password", pass, InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  Button save = button("Xtream Login / Reload");
+                  save.setOnClickListener(v -> login());
+                  form.addView(save);
+                  m3uBox = field(form, "M3U playlist URL", m3u.startsWith("content:") ? "" : m3u,
+                          InputType.TYPE_TEXT_VARIATION_URI);
+                  Button loadM3u = button("Load M3U URL");
+                  loadM3u.setOnClickListener(v -> useM3u(m3uBox.getText().toString().trim()));
+                  form.addView(loadM3u);
+                  Button file = button("Open M3U file");
+                  file.setOnClickListener(v -> pickFile());
+                  form.addView(file);
+                  Button logout = button("Logout");
+                  logout.setOnClickListener(v -> logout());
+                  form.addView(logout);
+                  settings = new ScrollView(this);
+                  settings.addView(form);
+                  content.addView(settings, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  screen = new PlayerScreen(this, this::step);
+                  screen.setVisibility(View.GONE);
+                  root.addView(screen);
+
+                  LinearLayout intro = new LinearLayout(this);
+                  intro.setOrientation(LinearLayout.VERTICAL);
+                  intro.setGravity(Gravity.CENTER);
+                  intro.setBackgroundColor(BG);
+                  intro.setClickable(true);
+                  ImageView logo = new ImageView(this);
+                  logo.setImageResource(R.drawable.logo);
+                  intro.addView(logo, new LinearLayout.LayoutParams(dp(140), dp(140)));
+                  TextView name = text(28);
+                  name.setText("IPTV Player");
+                  name.setGravity(Gravity.CENTER);
+                  intro.addView(name);
+                  root.addView(intro);
+                  splash = intro;
+                  logo.setAlpha(0f);
+                  logo.animate().alpha(1f).setDuration(700);
+                  setContentView(root);
+
+                  boolean ready = hasSource();
+                  openTab(ready ? LIVE : SETTINGS);
+                  root.postDelayed(() -> {
+                      root.removeView(splash);
+                      splash = null;
+                      tabs[tab].requestFocus();
+                  }, 1600);
               }
 
-              private void search() {
-                  if (searchBox == null) return;
-                  String query = searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
-                  searchResults.removeAllViews();
-                  status.setText("");
-                  if (query.length() < 2) return;
-                  String[] headings = { "Channels", "Movies", "Series" };
-                  for (int kind = 0; kind < 3; kind++) {
-                      if (libraries[kind] == null) {
-                          load(kind);
-                          continue;
-                      }
-                      List<Item> found = new ArrayList<>();
-                      for (Item item : libraries[kind].items) {
-                          if (item.name.toLowerCase(Locale.ROOT).contains(query)) found.add(item);
-                          if (found.size() == 20) break;
-                      }
-                      addRow(searchResults, headings[kind], found);
-                  }
+              private boolean hasSource() {
+                  return !m3u.isEmpty() || (!server.isEmpty() && !user.isEmpty());
               }
 
-              // ---------- settings ----------
+              private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density); }
+
+              private TextView text(int size) {
+                  TextView t = new TextView(this);
+                  t.setTextSize(size);
+                  t.setTextColor(0xFFFFFFFF);
+                  return t;
+              }
+
+              // A bright border that can be seen from across the room. Width is in pixels.
+              private static Drawable ring() {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(0x5540A9FF);
+                  g.setCornerRadius(10);
+                  int density = (int) android.content.res.Resources.getSystem().getDisplayMetrics().density;
+                  g.setStroke(3 * Math.max(1, density), ACCENT);
+                  return g;
+              }
+
+              static Drawable highlight() {
+                  StateListDrawable d = new StateListDrawable();
+                  d.addState(new int[] { android.R.attr.state_pressed }, ring());
+                  d.addState(new int[] { android.R.attr.state_focused }, ring());
+                  d.addState(new int[] { android.R.attr.state_selected }, new ColorDrawable(CHOSEN));
+                  d.addState(new int[0], new ColorDrawable(0));
+                  return d;
+              }
+
+              private Button button(String label) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextColor(0xFFFFFFFF);
+                  b.setBackground(highlight());
+                  return b;
+              }
+
+              private ListView list() {
+                  ListView l = new ListView(this);
+                  l.setSelector(ring());
+                  l.setDrawSelectorOnTop(true);
+                  l.setDivider(null);
+                  l.setPadding(dp(4), 0, dp(4), 0);
+                  return l;
+              }
 
               private EditText field(LinearLayout parent, String hint, String value, int type) {
                   EditText e = new EditText(this);
                   e.setHint(hint);
-                  e.setHintTextColor(0xFF999999);
+                  e.setHintTextColor(0xFF888888);
                   e.setTextColor(0xFFFFFFFF);
-                  e.setTextSize(18);
                   e.setSingleLine(true);
                   e.setInputType(InputType.TYPE_CLASS_TEXT | type);
                   e.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
                   e.setText(value);
-                  e.setBackground(ui.background(Ui.PANEL));
-                  e.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-                  p.topMargin = ui.dp(8);
-                  parent.addView(e, p);
+                  e.setBackground(highlight());
+                  e.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  parent.addView(e);
                   return e;
               }
 
-              private void action(LinearLayout parent, String label, Runnable run) {
-                  Button b = ui.button(label);
-                  b.setOnClickListener(v -> run.run());
-                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, ui.dp(48));
-                  p.topMargin = ui.dp(8);
-                  parent.addView(b, p);
-              }
-
-              private void settingsPage() {
-                  LinearLayout form = scrollingColumn();
-                  EditText server = field(form, "Server URL (http://example.com:8080)", source.server,
-                          InputType.TYPE_TEXT_VARIATION_URI);
-                  EditText user = field(form, "Username", source.user, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-                  EditText pass = field(form, "Password", source.pass, InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                  action(form, "Xtream Login / Reload", () -> {
-                      String address = server.getText().toString().trim();
-                      String name = user.getText().toString().trim();
-                      String word = pass.getText().toString().trim();
-                      if (address.isEmpty() || name.isEmpty() || word.isEmpty()) {
-                          toast("Fill in all three fields");
-                          return;
-                      }
-                      while (address.endsWith("/")) address = address.substring(0, address.length() - 1);
-                      use(new Source(withScheme(address), name, word, ""));
-                  });
-                  EditText m3u = field(form, "M3U playlist URL", source.m3u.startsWith("content:") ? "" : source.m3u,
-                          InputType.TYPE_TEXT_VARIATION_URI);
-                  action(form, "Load M3U URL", () -> {
-                      String address = m3u.getText().toString().trim();
-                      if (address.isEmpty()) toast("Enter a playlist URL");
-                      else use(new Source("", "", "", withScheme(address)));
-                  });
-                  action(form, "Open M3U file", this::pickFile);
-                  action(form, "Logout", () -> {
-                      use(new Source("", "", "", ""));
-                      toast("Logged out");
-                  });
-              }
-
-              private static String withScheme(String address) {
-                  return address.contains("://") ? address : "http://" + address;
-              }
-
-              private void use(Source next) {
-                  source = next;
-                  prefs.edit().putString("server", next.server).putString("user", next.user)
-                          .putString("pass", next.pass).putString("m3u", next.m3u).apply();
-                  account++;
-                  for (int i = 0; i < 3; i++) {
-                      libraries[i] = null;
-                      loading[i] = false;
-                      chosen[i] = 0;
+              private void openTab(int index) {
+                  tab = index;
+                  seriesRequest++;
+                  openSeries = null;
+                  openSeason = null;
+                  for (int i = 0; i < 4; i++) tabs[i].setSelected(i == index);
+                  searchBox.setVisibility(index == SETTINGS ? View.GONE : View.VISIBLE);
+                  browse.setVisibility(index == SETTINGS ? View.GONE : View.VISIBLE);
+                  settings.setVisibility(index == SETTINGS ? View.VISIBLE : View.GONE);
+                  status.setText("");
+                  if (index == SETTINGS) {
+                      title.setText("Settings");
+                      return;
                   }
-                  ui.clearImages();
-                  show(next.isEmpty() ? SETTINGS : HOME);
-                  focusContent();
+                  title.setText(new String[] { "TV Channels", "Movies", "Series" }[index]);
+                  Section s = sections[index];
+                  if (s.items == null) {
+                      categoryRows.show(new ArrayList<>(), -1);
+                      itemRows.show(new ArrayList<>(), -1);
+                      if (!hasSource()) status.setText("Please add Xtream login or M3U playlist in Settings");
+                      else if (!m3u.isEmpty()) loadM3u();
+                      else load(index);
+                  } else {
+                      categoryRows.show(s.categories, s.category);
+                      chooseCategory(s.category);
+                  }
+              }
+
+              private void login() {
+                  String address = serverBox.getText().toString().trim();
+                  String name = userBox.getText().toString().trim();
+                  String word = passBox.getText().toString().trim();
+                  if (address.isEmpty() || name.isEmpty() || word.isEmpty()) {
+                      toast("Fill in all three fields");
+                      return;
+                  }
+                  if (!address.contains("://")) address = "http://" + address;
+                  while (address.endsWith("/")) address = address.substring(0, address.length() - 1);
+                  server = address;
+                  user = name;
+                  pass = word;
+                  m3u = "";
+                  prefs.edit().putString("server", server).putString("user", user).putString("pass", pass)
+                          .remove("m3u").apply();
+                  clearData();
+                  openTab(LIVE);
+                  tabs[LIVE].requestFocus();
+              }
+
+              private void logout() {
+                  server = user = pass = m3u = "";
+                  prefs.edit().remove("server").remove("user").remove("pass").remove("m3u").apply();
+                  m3uBox.setText("");
+                  serverBox.setText("");
+                  userBox.setText("");
+                  passBox.setText("");
+                  clearData();
+                  toast("Logged out");
+              }
+
+              private void clearData() {
+                  account++;
+                  for (int i = 0; i < sections.length; i++) sections[i] = new Section();
+                  cache.evictAll();
+              }
+
+              private void useM3u(String address) {
+                  if (address.isEmpty()) {
+                      toast("Enter a playlist URL");
+                      return;
+                  }
+                  if (!address.contains("://")) address = "http://" + address;
+                  m3u = address;
+                  prefs.edit().putString("m3u", m3u).apply();
+                  clearData();
+                  searchBox.setText("");
+                  openTab(LIVE);
+                  tabs[LIVE].requestFocus();
               }
 
               private void pickFile() {
@@ -891,418 +462,479 @@ jobs:
               }
 
               @Override
-              protected void onActivityResult(int code, int result, Intent data) {
-                  super.onActivityResult(code, result, data);
-                  if (code != PICK_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
+              protected void onActivityResult(int request, int result, Intent data) {
+                  super.onActivityResult(request, result, data);
+                  if (request != PICK_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
                   Uri uri = data.getData();
                   try {
                       getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                   } catch (SecurityException ignored) {
-                      // the file still opens now
+                      // the file still opens now, it just may not reopen next time
                   }
-                  use(new Source("", "", "", uri.toString()));
+                  useM3u(uri.toString());
               }
 
-              // ---------- favorites and recently watched, saved on the device ----------
-
-              private List<Item> stored(String name) {
-                  List<Item> result = new ArrayList<>();
-                  try {
-                      JSONArray array = new JSONArray(prefs.getString(name + source.id(), "[]"));
-                      for (int i = 0; i < array.length(); i++) result.add(Item.fromJson(array.getJSONObject(i)));
-                  } catch (JSONException ignored) {
-                      // start with an empty list
-                  }
-                  return result;
+              private static String attribute(Pattern pattern, String line) {
+                  Matcher m = pattern.matcher(line);
+                  return m.find() ? m.group(1) : "";
               }
 
-              private void save(String name, List<Item> items) {
-                  JSONArray array = new JSONArray();
-                  try {
-                      for (Item item : items) array.put(item.toJson());
-                  } catch (JSONException ignored) {
-                      return;
-                  }
-                  prefs.edit().putString(name + source.id(), array.toString()).apply();
-              }
-
-              private static boolean remove(List<Item> list, Item item) {
-                  for (int i = 0; i < list.size(); i++) {
-                      if (list.get(i).key().equals(item.key())) {
-                          list.remove(i);
-                          return true;
+              // One playlist fills all three tabs. Movies and series are recognised by their link.
+              private void loadM3u() {
+                  status.setText("Loading...");
+                  Section first = sections[LIVE];
+                  if (first.loading) return;
+                  first.loading = true;
+                  int forAccount = account;
+                  String address = m3u;
+                  network.execute(() -> {
+                      try {
+                          List<List<Item>> items = new ArrayList<>();
+                          List<Set<String>> groups = new ArrayList<>();
+                          for (int i = 0; i < 3; i++) {
+                              items.add(new ArrayList<>());
+                              groups.add(new java.util.LinkedHashSet<>());
+                          }
+                          Pattern group = Pattern.compile("group-title=\"([^\"]*)\"");
+                          Pattern logo = Pattern.compile("tvg-logo=\"([^\"]*)\"");
+                          InputStream in = address.startsWith("content:")
+                                  ? getContentResolver().openInputStream(Uri.parse(address))
+                                  : connect(address).getInputStream();
+                          try (BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"))) {
+                              Item item = null;
+                              String line;
+                              while ((line = r.readLine()) != null) {
+                                  line = line.trim();
+                                  if (line.startsWith("#EXTINF")) {
+                                      item = new Item();
+                                      item.category = attribute(group, line);
+                                      item.icon = attribute(logo, line);
+                                      boolean quoted = false;
+                                      for (int i = 0; i < line.length(); i++) {
+                                          char ch = line.charAt(i);
+                                          if (ch == '"') quoted = !quoted;
+                                          else if (ch == ',' && !quoted) {
+                                              item.name = line.substring(i + 1).trim();
+                                              break;
+                                          }
+                                      }
+                                  } else if (item != null && !line.isEmpty() && !line.startsWith("#")) {
+                                      item.url = line;
+                                      int kind = line.contains("/movie/") ? MOVIE : line.contains("/series/") ? SERIES : LIVE;
+                                      items.get(kind).add(item);
+                                      if (!item.category.isEmpty()) groups.get(kind).add(item.category);
+                                      item = null;
+                                  }
+                              }
+                          }
+                          if (items.get(LIVE).isEmpty() && items.get(MOVIE).isEmpty() && items.get(SERIES).isEmpty())
+                              throw new IOException("empty playlist");
+                          runOnUiThread(() -> {
+                              if (forAccount != account) return;
+                              for (int i = 0; i < 3; i++) {
+                                  Section s = sections[i];
+                                  s.loading = false;
+                                  s.items = items.get(i);
+                                  s.categories = new ArrayList<>();
+                                  for (String g : groups.get(i)) s.categories.add(new Item(g, g));
+                                  addFixedCategories(s.categories);
+                                  s.category = 0;
+                              }
+                              if (tab != SETTINGS) openTab(tab);
+                          });
+                      } catch (Exception | OutOfMemoryError e) {
+                          runOnUiThread(() -> {
+                              first.loading = false;
+                              if (forAccount == account && tab != SETTINGS) status.setText("Could not load the playlist");
+                          });
                       }
+                  });
+              }
+
+              private void addFixedCategories(List<Item> categories) {
+                  categories.add(0, new Item("All", ""));
+                  categories.add(1, new Item("\u2605 Favorites", FAVORITES));
+              }
+
+              private String favoriteName(int index) {
+                  String source = m3u.isEmpty() ? server + "|" + user : m3u;
+                  return "fav" + index + "_" + source.hashCode();
+              }
+
+              private Set<String> favorites() {
+                  return new HashSet<>(prefs.getStringSet(favoriteName(tab), new HashSet<>()));
+              }
+
+              private static String favoriteKey(Item item) {
+                  return item.url.isEmpty() ? item.id : item.url;
+              }
+
+              private void toggleFavorite(int position) {
+                  // seasons and episodes cannot be favorites, only the series itself
+                  if (openSeries != null) return;
+                  Item item = itemRows.data.get(position);
+                  Set<String> set = favorites();
+                  boolean added = set.add(favoriteKey(item));
+                  if (!added) set.remove(favoriteKey(item));
+                  prefs.edit().putStringSet(favoriteName(tab), set).apply();
+                  toast(added ? "Added to Favorites" : "Removed from Favorites");
+                  if (!added && FAVORITES.equals(sections[tab].categories.get(sections[tab].category).id))
+                      chooseCategory(sections[tab].category);
+                  else itemRows.notifyDataSetChanged();
+              }
+
+              private String api(String action) {
+                  return server + "/player_api.php?username=" + Uri.encode(user)
+                          + "&password=" + Uri.encode(pass) + "&action=" + action;
+              }
+
+              // Each tab is downloaded only when it is first opened, to save memory.
+              private void load(int index) {
+                  Section s = sections[index];
+                  status.setText("Loading...");
+                  if (s.loading) return;
+                  s.loading = true;
+                  int forAccount = account;
+                  String kind = new String[] { "live", "vod", "series" }[index];
+                  String categoryUrl = api("get_" + kind + "_categories");
+                  String itemUrl = api(index == SERIES ? "get_series" : "get_" + kind + "_streams");
+                  network.execute(() -> {
+                      try {
+                          List<Item> categories = readList(categoryUrl, index);
+                          addFixedCategories(categories);
+                          List<Item> items = readList(itemUrl, index);
+                          runOnUiThread(() -> {
+                              if (forAccount != account) return;
+                              s.loading = false;
+                              s.categories = categories;
+                              s.items = items;
+                              s.category = categories.size() > 2 ? 2 : 0;
+                              if (tab == index) openTab(index);
+                          });
+                      } catch (Exception | OutOfMemoryError e) {
+                          runOnUiThread(() -> {
+                              s.loading = false;
+                              if (forAccount == account && tab == index)
+                                  status.setText("Could not load. Check your login in Settings, then open this tab again.");
+                          });
+                      }
+                  });
+              }
+
+              private HttpURLConnection connect(String address) throws IOException {
+                  HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(60000);
+                  return c;
+              }
+
+              // Reads the JSON as a stream so large lists do not need to be held as one big string.
+              private List<Item> readList(String address, int index) throws IOException {
+                  HttpURLConnection c = connect(address);
+                  try (JsonReader r = new JsonReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                      List<Item> result = new ArrayList<>();
+                      r.beginArray();
+                      while (r.hasNext()) {
+                          Item item = new Item();
+                          r.beginObject();
+                          while (r.hasNext()) {
+                              String key = r.nextName();
+                              JsonToken token = r.peek();
+                              if (token != JsonToken.STRING && token != JsonToken.NUMBER) {
+                                  r.skipValue();
+                                  continue;
+                              }
+                              switch (key) {
+                                  case "name":
+                                  case "category_name": item.name = r.nextString(); break;
+                                  case "stream_id": item.id = r.nextString(); break;
+                                  case "series_id": item.id = r.nextString(); break;
+                                  case "category_id": item.category = r.nextString(); break;
+                                  case "stream_icon":
+                                  case "cover": item.icon = r.nextString(); break;
+                                  case "container_extension": item.ext = r.nextString(); break;
+                                  default: r.skipValue();
+                              }
+                          }
+                          r.endObject();
+                          // in a category list the category id is the item's own id
+                          if (item.id.isEmpty()) item.id = item.category;
+                          result.add(item);
+                      }
+                      r.endArray();
+                      return result;
+                  } finally {
+                      c.disconnect();
                   }
-                  return false;
               }
 
-              private boolean isFavorite(List<Item> favorite, Item item) {
-                  for (Item other : favorite) if (other.key().equals(item.key())) return true;
-                  return false;
+              private void chooseCategory(int position) {
+                  if (tab == SETTINGS) return;
+                  Section s = sections[tab];
+                  if (s.items == null || position >= s.categories.size()) return;
+                  s.category = position;
+                  seriesRequest++;
+                  openSeries = null;
+                  openSeason = null;
+                  status.setText("");
+                  categoryRows.show(s.categories, position);
+                  String id = s.categories.get(position).id;
+                  // a search looks through the whole tab
+                  String query = searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
+                  Set<String> favorite = favorites();
+                  List<Item> shown = new ArrayList<>();
+                  for (Item item : s.items) {
+                      boolean match;
+                      if (!query.isEmpty()) match = item.name.toLowerCase(Locale.ROOT).contains(query);
+                      else if (FAVORITES.equals(id)) match = favorite.contains(favoriteKey(item));
+                      else match = position == 0 || id.equals(item.category);
+                      if (match) shown.add(item);
+                  }
+                  itemRows.show(shown, -1);
+                  itemList.setSelection(0);
               }
 
-              private void toggleFavorite(Item item) {
-                  List<Item> list = stored("favs");
-                  boolean removed = remove(list, item);
-                  if (!removed) list.add(0, item);
-                  save("favs", list);
-                  toast(removed ? "Removed from Favorites" : "Added to Favorites");
+              private void chooseItem(int position) {
+                  Item item = itemRows.data.get(position);
+                  if (tab != SERIES || !item.url.isEmpty()) {
+                      play(itemRows.data, position);
+                  } else if (openSeries == null) {
+                      loadSeries(item);
+                  } else if (openSeason == null) {
+                      openSeason = item;
+                      status.setText(openSeries.name + " / " + item.name);
+                      itemRows.show(item.children, -1);
+                      itemList.setSelection(0);
+                  } else {
+                      play(itemRows.data, position);
+                  }
               }
 
-              private void remember(Item item) {
-                  List<Item> list = stored("recent");
-                  remove(list, item);
-                  list.add(0, item);
-                  while (list.size() > 20) list.remove(list.size() - 1);
-                  save("recent", list);
+              private void loadSeries(Item series) {
+                  int request = ++seriesRequest;
+                  String address = api("get_series_info") + "&series_id=" + Uri.encode(series.id);
+                  status.setText("Loading...");
+                  network.execute(() -> {
+                      try {
+                          List<Item> seasons = readSeasons(new JSONObject(download(address, 8 * 1024 * 1024)));
+                          runOnUiThread(() -> {
+                              if (request != seriesRequest) return;
+                              if (seasons.isEmpty()) {
+                                  status.setText("No episodes found");
+                                  return;
+                              }
+                              openSeries = series;
+                              seasonList = seasons;
+                              status.setText(series.name);
+                              itemRows.show(seasons, -1);
+                              itemList.setSelection(0);
+                              itemList.requestFocus();
+                          });
+                      } catch (Exception | OutOfMemoryError e) {
+                          runOnUiThread(() -> {
+                              if (request == seriesRequest) status.setText("Could not load episodes");
+                          });
+                      }
+                  });
               }
 
-              // Keeps the place in a movie or episode so it can be continued.
-              private void savePosition() {
-                  if (playing == null || playing.kind == Item.LIVE || screen.getVisibility() != View.VISIBLE) return;
-                  long at = screen.position(), length = screen.duration();
-                  if (at <= 0) return;
-                  playing.position = length > 0 && at > length - 30000 ? 0 : at;
-                  remember(playing);
+              // Servers send "episodes" either as an object keyed by season or as an array of arrays.
+              private List<Item> readSeasons(JSONObject info) throws Exception {
+                  List<JSONArray> groups = new ArrayList<>();
+                  Object episodes = info.get("episodes");
+                  if (episodes instanceof JSONObject) {
+                      JSONObject o = (JSONObject) episodes;
+                      List<String> keys = new ArrayList<>();
+                      for (Iterator<String> it = o.keys(); it.hasNext();) keys.add(it.next());
+                      Collections.sort(keys, (a, b) -> a.length() != b.length() ? a.length() - b.length() : a.compareTo(b));
+                      for (String key : keys) groups.add(o.getJSONArray(key));
+                  } else {
+                      JSONArray a = (JSONArray) episodes;
+                      for (int i = 0; i < a.length(); i++) groups.add(a.getJSONArray(i));
+                  }
+                  List<Item> seasons = new ArrayList<>();
+                  for (JSONArray group : groups) {
+                      if (group.length() == 0) continue;
+                      String number = group.getJSONObject(0).optString("season", String.valueOf(seasons.size() + 1));
+                      Item season = new Item("Season " + number, number);
+                      season.children = new ArrayList<>();
+                      for (int i = 0; i < group.length(); i++) {
+                          JSONObject o = group.getJSONObject(i);
+                          Item episode = new Item(o.optString("title", "Episode " + (i + 1)), o.optString("id"));
+                          episode.ext = o.optString("container_extension");
+                          season.children.add(episode);
+                      }
+                      seasons.add(season);
+                  }
+                  return seasons;
               }
 
-              // ---------- playing ----------
-
-              private void play(List<Item> list, int position) {
-                  queue = new ArrayList<>(list);
-                  queueIndex = Math.max(0, position);
-                  screen.setPreview(false);
-                  screen.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+              private void play(List<Item> items, int position) {
+                  queue = new ArrayList<>(items);
+                  queueIndex = position;
+                  main.setVisibility(View.INVISIBLE);
                   start();
               }
 
               private void start() {
-                  savePosition();
-                  playing = queue.get(queueIndex);
-                  long resume = 0;
-                  if (playing.kind != Item.LIVE)
-                      for (Item old : stored("recent")) if (old.key().equals(playing.key())) resume = old.position;
-                  playing.position = resume;
-                  screen.open(playing.name, source.streamUrl(playing), playing.kind == Item.LIVE);
-                  screen.seekWhenReady(resume);
-                  remember(playing);
-                  if (playing.kind == Item.LIVE && page == LIVE) showGuide(playing);
-                  if (!screen.isPreview()) {
-                      content.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-                      rail.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                  Item item = queue.get(queueIndex);
+                  String url = item.url;
+                  if (url.isEmpty()) {
+                      String folder = tab == LIVE ? "live" : tab == MOVIE ? "movie" : "series";
+                      String ext = tab == LIVE ? "ts" : item.ext.isEmpty() ? "mp4" : item.ext;
+                      url = server + "/" + folder + "/" + Uri.encode(user) + "/" + Uri.encode(pass)
+                              + "/" + item.id + "." + ext;
                   }
+                  screen.open(item.name, url, tab == LIVE);
               }
 
-              @Override
-              public void fullScreen() {
-                  content.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-                  rail.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-                  screen.setPreview(false);
-                  screen.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
-                  screen.requestFocus();
-              }
-
-              private void unblock() {
-                  content.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-                  rail.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-              }
-
-              private void closePlayer() {
-                  if (screen == null || screen.getVisibility() != View.VISIBLE) return;
-                  savePosition();
-                  osd.setVisibility(View.GONE);
-                  screen.close();
-                  playing = null;
-                  unblock();
-              }
-
-              private void leaveFullScreen() {
-                  unblock();
-                  if (page == LIVE && channels != null) {
-                      // back to the channel list, still playing in the preview
-                      int index = 0;
-                      for (int i = 0; i < channels.data.size(); i++)
-                          if (channels.data.get(i).key().equals(playing.key())) index = i;
-                      placePreview();
-                      channelList.requestFocus();
-                      channelList.setSelection(index);
-                      showGuide(playing);
-                  } else {
-                      closePlayer();
-                      if (page == HOME || page == FAVORITES) show(page);
-                      focusContent();
-                  }
-              }
-
-              @Override
-              public void step(int direction) {
-                  if (queue.isEmpty()) return;
+              private void step(int direction) {
                   queueIndex = (queueIndex + direction + queue.size()) % queue.size();
                   start();
               }
 
-              // ---------- on screen channel list ----------
-
-              private void buildOsd() {
-                  osd = new LinearLayout(this);
-                  osd.setOrientation(LinearLayout.VERTICAL);
-                  osd.setBackgroundColor(0xDD0F0F0F);
-                  osd.setPadding(ui.dp(40), ui.dp(27), ui.dp(16), ui.dp(24));
-                  osd.setClickable(true);
-                  osdCategory = ui.text(18);
-                  osd.addView(osdCategory);
-                  LinearLayout buttons = new LinearLayout(this);
-                  Button previous = ui.button("< Category");
-                  previous.setOnClickListener(v -> osdShow(osdIndex - 1));
-                  Button next = ui.button("Category >");
-                  next.setOnClickListener(v -> osdShow(osdIndex + 1));
-                  Button controls = ui.button("Controls");
-                  controls.setOnClickListener(v -> {
-                      hideOsd();
-                      screen.key(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU));
-                  });
-                  buttons.addView(previous);
-                  buttons.addView(next);
-                  buttons.addView(controls);
-                  osd.addView(buttons);
-                  osdList = list();
-                  osdChannels = new ChannelAdapter();
-                  osdList.setAdapter(osdChannels);
-                  osdList.setOnItemClickListener((p, v, pos, id) -> {
-                      queue = new ArrayList<>(osdChannels.data);
-                      queueIndex = pos;
-                      hideOsd();
-                      start();
-                  });
-                  osd.addView(osdList, new LinearLayout.LayoutParams(-1, 0, 1));
-                  osd.setVisibility(View.GONE);
-                  root.addView(osd, new FrameLayout.LayoutParams(ui.dp(420), -1, Gravity.START));
-              }
-
-              @Override
-              public void channels() {
-                  osd.setVisibility(View.VISIBLE);
-                  if (libraries[Item.LIVE] != null) {
-                      osdShow(chosen[Item.LIVE]);
-                  } else {
-                      osdCategory.setText("Now playing list");
-                      osdChannels.show(queue);
-                  }
-                  osdList.requestFocus();
-                  osdList.setSelection(Math.max(0, osdChannels.data.indexOf(playing)));
-              }
-
-              private void osdShow(int index) {
-                  if (libraries[Item.LIVE] == null) return;
-                  int size = libraries[Item.LIVE].categories.size();
-                  osdIndex = (index + size) % size;
-                  osdCategory.setText(libraries[Item.LIVE].categories.get(osdIndex).name);
-                  osdChannels.show(inCategory(Item.LIVE, osdIndex));
-              }
-
-              private void hideOsd() {
-                  osd.setVisibility(View.GONE);
-                  screen.requestFocus();
-              }
-
-              // ---------- number keys ----------
-
-              private final Runnable zap = () -> {
-                  int number = Integer.parseInt(typed);
-                  typed = "";
-                  typedView.setVisibility(View.GONE);
-                  boolean full = screen.getVisibility() == View.VISIBLE && !screen.isPreview();
-                  List<Item> list = full ? queue : channels != null ? channels.data : null;
-                  if (list == null || number < 1 || number > list.size()) {
-                      toast("No channel " + number);
-                  } else if (full) {
-                      queueIndex = number - 1;
-                      start();
-                  } else {
-                      channelList.setSelection(number - 1);
-                      preview(list, number - 1);
-                  }
-              };
-
-              private void type(int digit) {
-                  if (typed.length() >= 5) typed = "";
-                  typed += digit;
-                  typedView.setText(typed);
-                  typedView.setVisibility(View.VISIBLE);
-                  handler.removeCallbacks(zap);
-                  handler.postDelayed(zap, 1500);
-              }
-
-              // ---------- keys ----------
-
               @Override
               public boolean dispatchKeyEvent(KeyEvent event) {
                   if (splash != null) return true;
-                  int code = event.getKeyCode();
-                  boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-                  boolean full = screen.getVisibility() == View.VISIBLE && !screen.isPreview();
-                  boolean liveNow = full ? playing != null && playing.kind == Item.LIVE : page == LIVE && channels != null;
-
-                  if (liveNow && code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) {
-                      if (down && event.getRepeatCount() == 0) type(code - KeyEvent.KEYCODE_0);
-                      return true;
-                  }
-                  if (full) {
-                      if (osd.getVisibility() == View.VISIBLE) {
-                          if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_CHANNEL_DOWN) {
-                              if (down) step(code == KeyEvent.KEYCODE_CHANNEL_UP ? -1 : 1);
-                              return true;
-                          }
-                          return super.dispatchKeyEvent(event);
-                      }
+                  if (screen.getVisibility() == View.VISIBLE) {
                       if (screen.key(event)) return true;
-                      return super.dispatchKeyEvent(event);
-                  }
-                  if (page == LIVE && screen.getVisibility() == View.VISIBLE
-                          && (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_CHANNEL_DOWN)) {
-                      if (down) {
-                          step(code == KeyEvent.KEYCODE_CHANNEL_UP ? -1 : 1);
-                          channelList.setSelection(queueIndex);
-                      }
+                  } else if (event.getKeyCode() == KeyEvent.KEYCODE_MENU && itemList.hasFocus()
+                          && itemList.getSelectedItemPosition() >= 0) {
+                      if (event.getAction() == KeyEvent.ACTION_UP) toggleFavorite(itemList.getSelectedItemPosition());
                       return true;
-                  }
-                  if (code == KeyEvent.KEYCODE_MENU && channelList != null && channelList.hasFocus()
-                          && channelList.getSelectedItemPosition() >= 0) {
-                      if (!down) {
-                          toggleFavorite(channels.data.get(channelList.getSelectedItemPosition()));
-                          channels.notifyDataSetChanged();
-                      }
-                      return true;
-                  }
-                  // predictable movement between the sidebar and the page
-                  View focus = getCurrentFocus();
-                  if (down && focus != null && code == KeyEvent.KEYCODE_DPAD_RIGHT && inside(focus, rail)) {
-                      focusContent();
-                      return true;
-                  }
-                  if (down && focus != null && inside(focus, content)) {
-                      if (code == KeyEvent.KEYCODE_DPAD_LEFT && !(focus instanceof EditText)) {
-                          View left = focus.focusSearch(View.FOCUS_LEFT);
-                          if (left == null || left == focus || inside(left, rail)) {
-                              lastFocus = focus;
-                              menu[page].requestFocus();
-                              return true;
-                          }
-                      }
                   }
                   return super.dispatchKeyEvent(event);
               }
 
               @Override
               public void onBackPressed() {
-                  boolean full = screen.getVisibility() == View.VISIBLE && !screen.isPreview();
-                  if (full) {
-                      // first close the overlay, then leave the player
-                      if (osd.getVisibility() == View.VISIBLE) hideOsd();
-                      else if (!screen.back()) leaveFullScreen();
+                  if (screen.getVisibility() == View.VISIBLE) {
+                      if (screen.back()) return;
+                      screen.close();
+                      main.setVisibility(View.VISIBLE);
+                      if (tab == LIVE) itemList.setSelection(queueIndex);
+                      itemList.requestFocus();
                   } else if (openSeason != null) {
                       openSeason = null;
                       status.setText(openSeries.name);
-                      cards.show(seasons);
+                      itemRows.show(seasonList, -1);
                   } else if (openSeries != null) {
-                      openSeries = null;
-                      status.setText("");
-                      cards.show(inCategory(Item.SERIES, chosen[Item.SERIES]));
-                  } else if (page != HOME && !source.isEmpty()) {
-                      show(HOME);
-                      menu[HOME].requestFocus();
+                      chooseCategory(sections[SERIES].category);
                   } else {
-                      new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                              .setTitle("Exit IPTV Player?")
-                              .setPositiveButton("Exit App", (dialog, which) -> finish())
-                              .setNegativeButton("Cancel", null)
-                              .show();
+                      super.onBackPressed();
                   }
               }
 
-              // ---------- adapters ----------
+              private class Rows extends BaseAdapter {
+                  private final boolean withIcon;
+                  List<Item> data = new ArrayList<>();
+                  private int chosen = -1;
 
-              private class TextAdapter extends BaseAdapter {
-                  private final List<Item> data;
-                  TextAdapter(List<Item> data) { this.data = data; }
+                  Rows(boolean withIcon) { this.withIcon = withIcon; }
+
+                  void show(List<Item> items, int chosen) {
+                      this.data = items;
+                      this.chosen = chosen;
+                      notifyDataSetChanged();
+                  }
+
                   @Override public int getCount() { return data.size(); }
                   @Override public Object getItem(int i) { return data.get(i); }
                   @Override public long getItemId(int i) { return i; }
-                  @Override public View getView(int position, View view, ViewGroup group) {
-                      LinearLayout row = view == null ? ui.row(false) : (LinearLayout) view;
-                      ((TextView) row.getChildAt(0)).setText(data.get(position).name);
+
+                  @Override
+                  public View getView(int position, View view, ViewGroup group) {
+                      LinearLayout row = (LinearLayout) view;
+                      if (row == null) {
+                          row = new LinearLayout(MainActivity.this);
+                          row.setGravity(Gravity.CENTER_VERTICAL);
+                          row.setPadding(dp(8), dp(6), dp(8), dp(6));
+                          row.setMinimumHeight(dp(48));
+                          if (withIcon) {
+                              ImageView image = new ImageView(MainActivity.this);
+                              LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(48), dp(48));
+                              p.rightMargin = dp(12);
+                              row.addView(image, p);
+                          }
+                          TextView label = text(16);
+                          label.setMaxLines(2);
+                          label.setEllipsize(TextUtils.TruncateAt.END);
+                          row.addView(label);
+                      }
+                      Item item = data.get(position);
+                      row.setBackgroundColor(position == chosen ? CHOSEN : 0);
+                      TextView label = (TextView) row.getChildAt(row.getChildCount() - 1);
+                      String shownName = withIcon && tab == LIVE ? (position + 1) + ".  " + item.name : item.name;
+                      if (withIcon && openSeries == null && tab != SETTINGS
+                              && prefs.getStringSet(favoriteName(tab), new HashSet<>()).contains(favoriteKey(item)))
+                          shownName = "\u2605 " + shownName;
+                      label.setText(shownName);
+                      if (withIcon) {
+                          ImageView image = (ImageView) row.getChildAt(0);
+                          image.setVisibility(item.icon.startsWith("http") ? View.VISIBLE : View.GONE);
+                          loadImage(image, item.icon);
+                      }
                       return row;
                   }
               }
 
-              private class ChannelAdapter extends BaseAdapter {
-                  List<Item> data = new ArrayList<>();
-                  private List<Item> favorite = new ArrayList<>();
+              // A small image loader, so that no extra library is needed.
+              private void loadImage(ImageView view, String address) {
+                  view.setTag(address);
+                  Bitmap cached = cache.get(address);
+                  view.setImageBitmap(cached);
+                  if (cached != null || !address.startsWith("http")) return;
+                  int size = dp(48);
+                  images.execute(() -> {
+                      if (!address.equals(view.getTag())) return;
+                      try {
+                          byte[] data = downloadBytes(address, 2 * 1024 * 1024);
+                          BitmapFactory.Options o = new BitmapFactory.Options();
+                          o.inJustDecodeBounds = true;
+                          BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                          o.inSampleSize = 1;
+                          while (Math.max(o.outWidth, o.outHeight) / (o.inSampleSize * 2) >= size) o.inSampleSize *= 2;
+                          o.inJustDecodeBounds = false;
+                          Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                          if (bitmap == null) return;
+                          cache.put(address, bitmap);
+                          runOnUiThread(() -> {
+                              if (address.equals(view.getTag())) view.setImageBitmap(bitmap);
+                          });
+                      } catch (Exception | OutOfMemoryError ignored) {
+                          // a missing logo is not a problem
+                      }
+                  });
+              }
 
-                  void show(List<Item> items) {
-                      data = items;
-                      notifyDataSetChanged();
-                  }
-
-                  @Override public void notifyDataSetChanged() {
-                      favorite = stored("favs");
-                      super.notifyDataSetChanged();
-                  }
-
-                  @Override public int getCount() { return data.size(); }
-                  @Override public Object getItem(int i) { return data.get(i); }
-                  @Override public long getItemId(int i) { return i; }
-
-                  @Override public View getView(int position, View view, ViewGroup group) {
-                      LinearLayout row = view == null ? ui.row(true) : (LinearLayout) view;
-                      Item item = data.get(position);
-                      ui.load((ImageView) row.getChildAt(0), item.icon);
-                      ((TextView) row.getChildAt(1)).setText((position + 1) + "  "
-                              + (isFavorite(favorite, item) ? "★ " : "") + item.name);
-                      return row;
+              private byte[] downloadBytes(String address, int limit) throws IOException {
+                  HttpURLConnection c = connect(address);
+                  try (InputStream in = c.getInputStream()) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buffer = new byte[8192];
+                      int n;
+                      while ((n = in.read(buffer)) != -1) {
+                          out.write(buffer, 0, n);
+                          if (out.size() > limit) throw new IOException("too large");
+                      }
+                      return out.toByteArray();
+                  } finally {
+                      c.disconnect();
                   }
               }
 
-              private class CardAdapter extends BaseAdapter {
-                  List<Item> data = new ArrayList<>();
-                  private List<Item> favorite = new ArrayList<>();
-
-                  void show(List<Item> items) {
-                      data = items;
-                      notifyDataSetChanged();
-                  }
-
-                  @Override public void notifyDataSetChanged() {
-                      favorite = stored("favs");
-                      super.notifyDataSetChanged();
-                  }
-
-                  @Override public int getCount() { return data.size(); }
-                  @Override public Object getItem(int i) { return data.get(i); }
-                  @Override public long getItemId(int i) { return i; }
-
-                  @Override public View getView(int position, View view, ViewGroup group) {
-                      LinearLayout card = view == null ? ui.card() : (LinearLayout) view;
-                      Item item = data.get(position);
-                      ui.fillCard(card, (isFavorite(favorite, item) ? "★ " : "") + item.name, item.icon);
-                      return card;
-                  }
+              private String download(String address, int limit) throws IOException {
+                  return new String(downloadBytes(address, limit), "UTF-8");
               }
 
               private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
 
-              @Override
-              protected void onStop() {
-                  super.onStop();
-                  savePosition();
-                  screen.pause();
-              }
+              @Override protected void onStop() { super.onStop(); screen.pause(); }
 
               @Override
               protected void onDestroy() {
-                  handler.removeCallbacksAndMessages(null);
                   network.shutdownNow();
-                  ui.release();
+                  images.shutdownNow();
                   screen.release();
                   super.onDestroy();
               }
@@ -1346,24 +978,20 @@ jobs:
           class PlayerScreen extends FrameLayout {
               interface Host {
                   void step(int direction);
-                  void channels();
-                  void fullScreen();
               }
 
               private final Activity activity;
               private final Host host;
               private final ExoPlayer player;
               private final PlayerView video;
-              private final Ui style;
               private final LinearLayout top, bottom;
               private final TextView title, time, hint;
               private final SeekBar seek;
-              private final Button playButton, nextButton;
+              private final Button playButton, lockButton, nextButton;
               private final View timelineRow;
               private final List<View> vodOnly = new ArrayList<>();
               private final Handler handler = new Handler(Looper.getMainLooper());
-              private boolean live, locked, preview;
-              private final View channelsButton;
+              private boolean live, locked;
               private int aspect = 0, speed = 2;
               private float downX, downY, lastY;
               private long downPosition, target;
@@ -1382,7 +1010,6 @@ jobs:
                   super(activity);
                   this.activity = activity;
                   this.host = host;
-                  style = new Ui(activity);
                   setBackgroundColor(0xFF000000);
 
                   DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
@@ -1442,10 +1069,6 @@ jobs:
                   vodOnly.add(playButton);
                   vodOnly.add(button(main, "+10s", () -> jump(10000)));
                   nextButton = button(main, "Next", () -> host.step(1));
-                  channelsButton = button(main, "Channels", () -> {
-                      hideControls();
-                      host.channels();
-                  });
                   button(main, "Vol -", () -> volume(AudioManager.ADJUST_LOWER));
                   button(main, "Vol +", () -> volume(AudioManager.ADJUST_RAISE));
                   button(main, "Mute", () -> {
@@ -1462,7 +1085,7 @@ jobs:
                   button(more, "Quality", () -> chooseTrack(C.TRACK_TYPE_VIDEO, "Video quality"));
                   button(more, "Aspect", this::nextAspect);
                   vodOnly.add(button(more, "Speed", this::nextSpeed));
-                  button(more, "Lock", () -> {
+                  lockButton = button(more, "Lock", () -> {
                       locked = true;
                       hideControls();
                       showHint("Locked. Long press the screen or press Back to unlock");
@@ -1485,7 +1108,7 @@ jobs:
                   LinearLayout l = new LinearLayout(activity);
                   l.setOrientation(LinearLayout.VERTICAL);
                   l.setBackgroundColor(0xBB000000);
-                  l.setPadding(dp(48), dp(20), dp(48), dp(20));
+                  l.setPadding(dp(16), dp(8), dp(16), dp(8));
                   return l;
               }
 
@@ -1493,12 +1116,12 @@ jobs:
                   Button b = new Button(activity);
                   b.setText(name);
                   b.setAllCaps(false);
-                  b.setTextSize(15);
+                  b.setTextSize(13);
                   b.setMinWidth(0);
                   b.setMinimumWidth(0);
                   b.setPadding(dp(2), 0, dp(2), 0);
                   b.setTextColor(0xFFFFFFFF);
-                  b.setBackground(style.background(0));
+                  b.setBackground(MainActivity.highlight());
                   b.setOnClickListener(v -> {
                       keepControls();
                       action.run();
@@ -1513,7 +1136,6 @@ jobs:
                   // live TV has no timeline, seeking, pause, subtitle or speed buttons
                   timelineRow.setVisibility(live ? GONE : VISIBLE);
                   for (View v : vodOnly) v.setVisibility(live ? GONE : VISIBLE);
-                  channelsButton.setVisibility(live ? VISIBLE : GONE);
                   player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                           .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
                   player.setPlaybackSpeed(1f);
@@ -1524,30 +1146,14 @@ jobs:
                   setVisibility(VISIBLE);
                   handler.removeCallbacks(tick);
                   handler.post(tick);
-                  if (preview) hideControls();
-                  else if (!locked) showControls();
+                  if (!locked) showControls();
+                  requestFocusIfIdle();
               }
 
-              /** In preview mode the player is a small window with no controls and no focus. */
-              void setPreview(boolean value) {
-                  preview = value;
-                  if (value) {
-                      locked = false;
-                      hideControls();
-                  }
-                  setFocusable(!value);
-                  setFocusableInTouchMode(!value);
+              private void requestFocusIfIdle() {
+                  if (bottom.getVisibility() != VISIBLE) requestFocus();
+                  else if (!bottom.hasFocus()) mainButton().requestFocus();
               }
-
-              boolean isPreview() { return preview; }
-
-              void seekWhenReady(long position) { if (position > 0) player.seekTo(position); }
-
-              long position() { return player.getCurrentPosition(); }
-
-              long duration() { return player.getDuration(); }
-
-              boolean controlsVisible() { return bottom.getVisibility() == VISIBLE; }
 
               void close() {
                   handler.removeCallbacksAndMessages(null);
@@ -1601,7 +1207,6 @@ jobs:
               private void hideControls() {
                   top.setVisibility(GONE);
                   bottom.setVisibility(GONE);
-                  if (preview) return;
                   setFocusable(true);
                   setFocusableInTouchMode(true);
                   requestFocus();
@@ -1739,21 +1344,12 @@ jobs:
                       return true;
                   }
                   if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                      if (!live) {
-                          if (down) jump(code == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000);
-                      } else if (!down) {
-                          showControls();
-                      }
+                      if (down && !live) jump(code == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000);
                       return true;
                   }
-                  if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
-                      // act on release, so the same press does not also click what opens
-                      if (!down) {
-                          if (live) host.channels(); else showControls();
-                      }
-                      return true;
-                  }
-                  if (code == KeyEvent.KEYCODE_MENU) {
+                  if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                          || code == KeyEvent.KEYCODE_MENU) {
+                      // show on release, so the same press does not also click a button
                       if (!down) showControls();
                       return true;
                   }
@@ -1764,10 +1360,6 @@ jobs:
               @Override
               public boolean onTouchEvent(MotionEvent e) {
                   float x = e.getX(), y = e.getY();
-                  if (preview) {
-                      if (e.getActionMasked() == MotionEvent.ACTION_UP) host.fullScreen();
-                      return true;
-                  }
                   switch (e.getActionMasked()) {
                       case MotionEvent.ACTION_DOWN:
                           downX = x;
@@ -1815,422 +1407,6 @@ jobs:
               }
           }
           EOF_FILE
-          mkdir -p app/src/main/java/com/example/iptv
-          cat > app/src/main/java/com/example/iptv/Source.java <<'EOF_FILE'
-          package com.example.iptv;
-
-          import android.content.Context;
-          import android.net.Uri;
-          import android.util.Base64;
-          import android.util.JsonReader;
-          import android.util.JsonToken;
-          import java.io.BufferedReader;
-          import java.io.ByteArrayOutputStream;
-          import java.io.IOException;
-          import java.io.InputStream;
-          import java.io.InputStreamReader;
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.text.SimpleDateFormat;
-          import java.util.ArrayList;
-          import java.util.Collections;
-          import java.util.Date;
-          import java.util.Iterator;
-          import java.util.LinkedHashSet;
-          import java.util.List;
-          import java.util.Locale;
-          import java.util.Set;
-          import java.util.regex.Matcher;
-          import java.util.regex.Pattern;
-          import org.json.JSONArray;
-          import org.json.JSONObject;
-
-          /** Reads playlists from an Xtream server or an M3U file. Call from a background thread. */
-          class Source {
-              static class Library {
-                  List<Item> categories = new ArrayList<>();
-                  List<Item> items = new ArrayList<>();
-              }
-
-              final String server, user, pass, m3u;
-
-              Source(String server, String user, String pass, String m3u) {
-                  this.server = server;
-                  this.user = user;
-                  this.pass = pass;
-                  this.m3u = m3u;
-              }
-
-              boolean isEmpty() { return m3u.isEmpty() && (server.isEmpty() || user.isEmpty()); }
-
-              boolean isXtream() { return m3u.isEmpty() && !isEmpty(); }
-
-              String id() { return String.valueOf((m3u.isEmpty() ? server + "|" + user : m3u).hashCode()); }
-
-              private String api(String action) {
-                  return server + "/player_api.php?username=" + Uri.encode(user)
-                          + "&password=" + Uri.encode(pass) + "&action=" + action;
-              }
-
-              String streamUrl(Item item) {
-                  if (!item.url.isEmpty()) return item.url;
-                  String folder = item.kind == Item.LIVE ? "live" : item.kind == Item.MOVIE ? "movie" : "series";
-                  String ext = item.kind == Item.LIVE ? "ts" : item.ext.isEmpty() ? "mp4" : item.ext;
-                  return server + "/" + folder + "/" + Uri.encode(user) + "/" + Uri.encode(pass)
-                          + "/" + item.id + "." + ext;
-              }
-
-              static HttpURLConnection connect(String address) throws IOException {
-                  HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
-                  c.setConnectTimeout(15000);
-                  c.setReadTimeout(60000);
-                  return c;
-              }
-
-              static byte[] bytes(String address, int limit) throws IOException {
-                  HttpURLConnection c = connect(address);
-                  try (InputStream in = c.getInputStream()) {
-                      ByteArrayOutputStream out = new ByteArrayOutputStream();
-                      byte[] buffer = new byte[8192];
-                      int n;
-                      while ((n = in.read(buffer)) != -1) {
-                          out.write(buffer, 0, n);
-                          if (out.size() > limit) throw new IOException("too large");
-                      }
-                      return out.toByteArray();
-                  } finally {
-                      c.disconnect();
-                  }
-              }
-
-              Library xtream(int kind) throws IOException {
-                  String name = kind == Item.LIVE ? "live" : kind == Item.MOVIE ? "vod" : "series";
-                  Library library = new Library();
-                  library.categories = readList(api("get_" + name + "_categories"), kind);
-                  library.items = readList(api(kind == Item.SERIES ? "get_series" : "get_" + name + "_streams"), kind);
-                  return library;
-              }
-
-              // Streamed, so a large list is never held in memory as one string.
-              private List<Item> readList(String address, int kind) throws IOException {
-                  HttpURLConnection c = connect(address);
-                  try (JsonReader r = new JsonReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
-                      List<Item> result = new ArrayList<>();
-                      r.beginArray();
-                      while (r.hasNext()) {
-                          Item item = new Item();
-                          item.kind = kind;
-                          r.beginObject();
-                          while (r.hasNext()) {
-                              String key = r.nextName();
-                              JsonToken token = r.peek();
-                              if (token != JsonToken.STRING && token != JsonToken.NUMBER) {
-                                  r.skipValue();
-                                  continue;
-                              }
-                              switch (key) {
-                                  case "name":
-                                  case "category_name": item.name = r.nextString(); break;
-                                  case "stream_id":
-                                  case "series_id": item.id = r.nextString(); break;
-                                  case "category_id": item.category = r.nextString(); break;
-                                  case "stream_icon":
-                                  case "cover": item.icon = r.nextString(); break;
-                                  case "container_extension": item.ext = r.nextString(); break;
-                                  default: r.skipValue();
-                              }
-                          }
-                          r.endObject();
-                          if (item.id.isEmpty()) item.id = item.category;
-                          result.add(item);
-                      }
-                      r.endArray();
-                      return result;
-                  } finally {
-                      c.disconnect();
-                  }
-              }
-
-              private static String attribute(Pattern pattern, String line) {
-                  Matcher m = pattern.matcher(line);
-                  return m.find() ? m.group(1) : "";
-              }
-
-              /** Returns three libraries: live, movies and series (recognised by their links). */
-              List<Library> playlist(Context context) throws IOException {
-                  List<Library> result = new ArrayList<>();
-                  List<Set<String>> groups = new ArrayList<>();
-                  for (int i = 0; i < 3; i++) {
-                      result.add(new Library());
-                      groups.add(new LinkedHashSet<>());
-                  }
-                  Pattern group = Pattern.compile("group-title=\"([^\"]*)\"");
-                  Pattern logo = Pattern.compile("tvg-logo=\"([^\"]*)\"");
-                  InputStream in = m3u.startsWith("content:")
-                          ? context.getContentResolver().openInputStream(Uri.parse(m3u))
-                          : connect(m3u).getInputStream();
-                  int found = 0;
-                  try (BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"))) {
-                      Item item = null;
-                      String line;
-                      while ((line = r.readLine()) != null) {
-                          line = line.trim();
-                          if (line.startsWith("#EXTINF")) {
-                              item = new Item();
-                              item.category = attribute(group, line);
-                              item.icon = attribute(logo, line);
-                              boolean quoted = false;
-                              for (int i = 0; i < line.length(); i++) {
-                                  char ch = line.charAt(i);
-                                  if (ch == '"') quoted = !quoted;
-                                  else if (ch == ',' && !quoted) {
-                                      item.name = line.substring(i + 1).trim();
-                                      break;
-                                  }
-                              }
-                          } else if (item != null && !line.isEmpty() && !line.startsWith("#")) {
-                              item.url = line;
-                              item.kind = line.contains("/movie/") ? Item.MOVIE
-                                      : line.contains("/series/") ? Item.EPISODE : Item.LIVE;
-                              int tab = item.kind == Item.EPISODE ? Item.SERIES : item.kind;
-                              result.get(tab).items.add(item);
-                              if (!item.category.isEmpty()) groups.get(tab).add(item.category);
-                              found++;
-                              item = null;
-                          }
-                      }
-                  }
-                  if (found == 0) throw new IOException("empty playlist");
-                  for (int i = 0; i < 3; i++)
-                      for (String g : groups.get(i)) result.get(i).categories.add(new Item(g, g));
-                  return result;
-              }
-
-              // Servers send "episodes" either as an object keyed by season or as an array of arrays.
-              List<Item> seasons(Item series) throws Exception {
-                  JSONObject info = new JSONObject(new String(
-                          bytes(api("get_series_info") + "&series_id=" + Uri.encode(series.id), 8 * 1024 * 1024), "UTF-8"));
-                  List<JSONArray> groups = new ArrayList<>();
-                  Object episodes = info.get("episodes");
-                  if (episodes instanceof JSONObject) {
-                      JSONObject o = (JSONObject) episodes;
-                      List<String> keys = new ArrayList<>();
-                      for (Iterator<String> it = o.keys(); it.hasNext();) keys.add(it.next());
-                      Collections.sort(keys, (a, b) -> a.length() != b.length() ? a.length() - b.length() : a.compareTo(b));
-                      for (String key : keys) groups.add(o.getJSONArray(key));
-                  } else {
-                      JSONArray a = (JSONArray) episodes;
-                      for (int i = 0; i < a.length(); i++) groups.add(a.getJSONArray(i));
-                  }
-                  List<Item> seasons = new ArrayList<>();
-                  for (JSONArray group : groups) {
-                      if (group.length() == 0) continue;
-                      String number = group.getJSONObject(0).optString("season", String.valueOf(seasons.size() + 1));
-                      Item season = new Item("Season " + number, number);
-                      season.kind = Item.SERIES;
-                      season.icon = series.icon;
-                      season.children = new ArrayList<>();
-                      for (int i = 0; i < group.length(); i++) {
-                          JSONObject o = group.getJSONObject(i);
-                          Item episode = new Item(o.optString("title", "Episode " + (i + 1)), o.optString("id"));
-                          episode.kind = Item.EPISODE;
-                          episode.icon = series.icon;
-                          episode.ext = o.optString("container_extension");
-                          season.children.add(episode);
-                      }
-                      seasons.add(season);
-                  }
-                  return seasons;
-              }
-
-              /** "Now" and "Next" text for a live channel. Only Xtream servers provide it here. */
-              String guide(Item channel) throws Exception {
-                  JSONObject o = new JSONObject(new String(bytes(api("get_short_epg") + "&stream_id="
-                          + Uri.encode(channel.id) + "&limit=2", 256 * 1024), "UTF-8"));
-                  JSONArray list = o.optJSONArray("epg_listings");
-                  if (list == null || list.length() == 0) return "";
-                  SimpleDateFormat clock = new SimpleDateFormat("h:mm a", Locale.US);
-                  StringBuilder text = new StringBuilder();
-                  for (int i = 0; i < Math.min(2, list.length()); i++) {
-                      JSONObject show = list.getJSONObject(i);
-                      String title = new String(Base64.decode(show.optString("title"), Base64.DEFAULT), "UTF-8");
-                      long start = show.optLong("start_timestamp"), stop = show.optLong("stop_timestamp");
-                      if (i > 0) text.append("\n\n");
-                      text.append(i == 0 ? "NOW" : "NEXT");
-                      if (start > 0 && stop > 0)
-                          text.append("  ").append(clock.format(new Date(start * 1000)))
-                                  .append(" - ").append(clock.format(new Date(stop * 1000)));
-                      text.append("\n").append(title);
-                  }
-                  return text.toString();
-              }
-          }
-          EOF_FILE
-          mkdir -p app/src/main/java/com/example/iptv
-          cat > app/src/main/java/com/example/iptv/Ui.java <<'EOF_FILE'
-          package com.example.iptv;
-
-          import android.app.Activity;
-          import android.content.res.ColorStateList;
-          import android.graphics.Bitmap;
-          import android.graphics.BitmapFactory;
-          import android.graphics.drawable.Drawable;
-          import android.graphics.drawable.GradientDrawable;
-          import android.graphics.drawable.StateListDrawable;
-          import android.text.TextUtils;
-          import android.util.LruCache;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.widget.*;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
-
-          /** Shared look: colours, focus style, cards, rows and a small image loader. */
-          class Ui {
-              static final int BG = 0xFF0F0F0F, PANEL = 0xFF1C1C1C, CHOSEN = 0xFF383838, ACCENT = 0xFF40A9FF;
-
-              private final Activity activity;
-              private final ExecutorService images = Executors.newFixedThreadPool(2);
-              private final LruCache<String, Bitmap> cache;
-
-              Ui(Activity activity) {
-                  this.activity = activity;
-                  cache = new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 12)) {
-                      @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
-                  };
-              }
-
-              int dp(int value) { return (int) (value * activity.getResources().getDisplayMetrics().density); }
-
-              TextView text(int size) {
-                  TextView t = new TextView(activity);
-                  t.setTextSize(size);
-                  t.setTextColor(0xFFFFFFFF);
-                  return t;
-              }
-
-              private GradientDrawable box(int color, int border) {
-                  GradientDrawable g = new GradientDrawable();
-                  g.setColor(color);
-                  g.setCornerRadius(dp(8));
-                  if (border != 0) g.setStroke(dp(3), border);
-                  return g;
-              }
-
-              /** Bright 3dp border on focus, grey fill when chosen. */
-              Drawable background(int normal) {
-                  StateListDrawable d = new StateListDrawable();
-                  d.addState(new int[] { android.R.attr.state_focused }, box(CHOSEN, ACCENT));
-                  d.addState(new int[] { android.R.attr.state_pressed }, box(CHOSEN, ACCENT));
-                  d.addState(new int[] { android.R.attr.state_selected }, box(CHOSEN, 0));
-                  d.addState(new int[] { android.R.attr.state_activated }, box(CHOSEN, 0));
-                  d.addState(new int[0], box(normal, 0));
-                  return d;
-              }
-
-              /** Focus ring only, for lists that highlight their selected row. */
-              Drawable ring() { return box(0x2240A9FF, ACCENT); }
-
-              /** A slight zoom and shadow on the focused view. Cheap enough for low-end boxes. */
-              void zoom(View view) {
-                  view.setOnFocusChangeListener((v, focused) -> {
-                      float scale = focused ? 1.05f : 1f;
-                      v.animate().scaleX(scale).scaleY(scale).setDuration(100);
-                      v.setElevation(focused ? dp(8) : 0);
-                  });
-              }
-
-              Button button(String label) {
-                  Button b = new Button(activity);
-                  b.setText(label);
-                  b.setAllCaps(false);
-                  b.setTextSize(16);
-                  b.setTextColor(ColorStateList.valueOf(0xFFFFFFFF));
-                  b.setBackground(background(PANEL));
-                  b.setStateListAnimator(null);
-                  b.setPadding(dp(14), 0, dp(14), 0);
-                  b.setMinWidth(0);
-                  b.setMinimumWidth(0);
-                  return b;
-              }
-
-              /** Poster card: an image above a two line title. */
-              LinearLayout card() {
-                  LinearLayout card = new LinearLayout(activity);
-                  card.setOrientation(LinearLayout.VERTICAL);
-                  card.setPadding(dp(5), dp(5), dp(5), dp(5));
-                  card.setBackground(background(0));
-                  ImageView image = new ImageView(activity);
-                  image.setBackgroundColor(PANEL);
-                  card.addView(image, new LinearLayout.LayoutParams(-1, dp(100)));
-                  TextView label = text(15);
-                  label.setLines(2);
-                  label.setEllipsize(TextUtils.TruncateAt.END);
-                  label.setPadding(dp(2), dp(4), dp(2), 0);
-                  card.addView(label);
-                  return card;
-              }
-
-              void fillCard(LinearLayout card, String name, String icon) {
-                  ((TextView) card.getChildAt(1)).setText(name);
-                  load((ImageView) card.getChildAt(0), icon);
-              }
-
-              /** List row: optional logo and one or two lines of text. */
-              LinearLayout row(boolean withLogo) {
-                  LinearLayout row = new LinearLayout(activity);
-                  row.setGravity(Gravity.CENTER_VERTICAL);
-                  row.setPadding(dp(10), dp(6), dp(10), dp(6));
-                  row.setMinimumHeight(dp(52));
-                  row.setBackground(background(0));
-                  if (withLogo) {
-                      ImageView image = new ImageView(activity);
-                      LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(40), dp(40));
-                      p.rightMargin = dp(10);
-                      row.addView(image, p);
-                  }
-                  TextView label = text(17);
-                  label.setMaxLines(2);
-                  label.setEllipsize(TextUtils.TruncateAt.END);
-                  row.addView(label);
-                  return row;
-              }
-
-              // Images are loaded only for views on screen, downscaled and kept in a small memory cache.
-              void load(ImageView view, String address) {
-                  view.setTag(address);
-                  Bitmap cached = cache.get(address);
-                  view.setImageBitmap(cached);
-                  if (cached != null || !address.startsWith("http")) return;
-                  int size = dp(120);
-                  images.execute(() -> {
-                      if (!address.equals(view.getTag())) return;
-                      try {
-                          byte[] data = Source.bytes(address, 2 * 1024 * 1024);
-                          BitmapFactory.Options o = new BitmapFactory.Options();
-                          o.inJustDecodeBounds = true;
-                          BitmapFactory.decodeByteArray(data, 0, data.length, o);
-                          o.inSampleSize = 1;
-                          while (Math.max(o.outWidth, o.outHeight) / (o.inSampleSize * 2) >= size) o.inSampleSize *= 2;
-                          o.inJustDecodeBounds = false;
-                          o.inPreferredConfig = Bitmap.Config.RGB_565;
-                          Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, o);
-                          if (bitmap == null) return;
-                          cache.put(address, bitmap);
-                          activity.runOnUiThread(() -> {
-                              if (address.equals(view.getTag())) view.setImageBitmap(bitmap);
-                          });
-                      } catch (Exception | OutOfMemoryError ignored) {
-                          // a missing logo is not a problem
-                      }
-                  });
-              }
-
-              void clearImages() { cache.evictAll(); }
-
-              void release() { images.shutdownNow(); }
-          }
-          EOF_FILE
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/banner.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
@@ -2242,76 +1418,6 @@ jobs:
           </vector>
           EOF_FILE
           mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_favorite.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp" android:height="24dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#BBBBBB" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M12,4L14.5,9.5L20,10L16,14L17,20L12,17L7,20L8,14L4,10L9.5,9.5Z" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_home.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp" android:height="24dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#BBBBBB" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M3,11L12,4L21,11 M6,10V20H18V10" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_movie.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="22dp" android:height="22dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M3,5H21V19H3Z M10,9L15,12L10,15Z" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_search.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp" android:height="24dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#BBBBBB" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M10,4A6,6 0,1 0,10 16A6,6 0,1 0,10 4 M15,15L20,20" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_series.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="22dp" android:height="22dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M3,8H18V20H3Z M7,4H21V16" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_settings.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="22dp" android:height="22dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M4,7H20 M4,12H20 M4,17H20 M9,5V9 M15,10V14 M8,15V19" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_tv.xml <<'EOF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="22dp" android:height="22dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:strokeColor="#AAAAAA" android:strokeWidth="2" android:strokeLineCap="round"
-                  android:pathData="M3,7H21V20H3Z M8,3L12,7L16,3" />
-          </vector>
-          EOF_FILE
-          mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/logo.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -2319,7 +1425,7 @@ jobs:
               android:viewportWidth="108" android:viewportHeight="108">
               <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
                   android:pathData="M36,12L54,30L72,12" />
-              <path android:fillColor="#2979FF"
+              <path android:fillColor="#E53935"
                   android:pathData="M20,28H88Q100,28 100,40V84Q100,96 88,96H20Q8,96 8,84V40Q8,28 20,28Z" />
               <path android:fillColor="#FFFFFF" android:pathData="M43,45L74,62L43,79Z" />
           </vector>
