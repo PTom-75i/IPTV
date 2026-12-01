@@ -35,14 +35,23 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "2.0"
+                  resourceConfigurations += ['en']
               }
+              buildTypes {
+                  release {
+                      minifyEnabled true
+                      shrinkResources true
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+                      signingConfig signingConfigs.debug
+                  }
+              }
+              lint { checkReleaseBuilds false }
           }
           dependencies {
               implementation 'androidx.media3:media3-exoplayer:1.4.1'
               implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
-              implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
               implementation 'androidx.media3:media3-ui:1.4.1'
           }
           EOF_FILE
@@ -89,11 +98,22 @@ jobs:
 
           import android.app.Activity;
           import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.StateListDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.text.InputType;
+          import android.text.TextUtils;
+          import android.util.JsonReader;
+          import android.util.JsonToken;
+          import android.util.LruCache;
+          import android.view.Gravity;
           import android.view.KeyEvent;
           import android.view.View;
+          import android.view.ViewGroup;
           import android.view.WindowManager;
           import android.widget.*;
           import androidx.media3.common.MediaItem;
@@ -105,69 +125,127 @@ jobs:
           import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
           import androidx.media3.ui.PlayerView;
           import java.io.ByteArrayOutputStream;
+          import java.io.IOException;
           import java.io.InputStream;
+          import java.io.InputStreamReader;
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Iterator;
           import java.util.List;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
           import org.json.JSONArray;
           import org.json.JSONObject;
 
           public class MainActivity extends Activity {
+              private static final int LIVE = 0, MOVIE = 1, SERIES = 2, SETTINGS = 3;
+              private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, FOCUS = 0xFFCC0000, CHOSEN = 0xFF3A3A3A;
+
               private static class Item {
-                  final String name, id, category;
-                  Item(String name, String id, String category) {
-                      this.name = name; this.id = id; this.category = category;
-                  }
-                  @Override public String toString() { return name; }
+                  String name = "", id = "", category = "", icon = "", ext = "";
+                  List<Item> children;
+                  Item() {}
+                  Item(String name, String id) { this.name = name; this.id = id; }
               }
 
-              private final List<Item> channels = new ArrayList<>();
-              private ArrayAdapter<Item> categoryAdapter, channelAdapter;
-              private ListView channelList;
-              private LinearLayout login, browser;
+              private static class Section {
+                  List<Item> categories, items;
+                  int category;
+                  boolean loading;
+              }
+
+              private final Section[] sections = { new Section(), new Section(), new Section() };
+              private final ExecutorService network = Executors.newFixedThreadPool(2);
+              private final ExecutorService images = Executors.newFixedThreadPool(2);
+              private LruCache<String, Bitmap> cache;
+
+              private final Button[] tabs = new Button[4];
+              private LinearLayout main, browse;
+              private ScrollView settings;
+              private ListView categoryList, itemList;
+              private Rows categoryRows, itemRows;
+              private TextView title, status;
               private EditText serverBox, userBox, passBox;
-              private Button loginButton;
-              private PlayerView playerView;
+
               private ExoPlayer player;
+              private PlayerView playerView;
+              private List<Item> queue;
+              private int queueIndex;
+
               private SharedPreferences prefs;
-              private String server, user, pass;
+              private String server = "", user = "", pass = "";
+              private int tab = LIVE, account = 0, seriesRequest = 0;
+              private Item openSeries, openSeason;
+              private List<Item> seasonList;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   prefs = getPreferences(MODE_PRIVATE);
+                  server = prefs.getString("server", "");
+                  user = prefs.getString("user", "");
+                  pass = prefs.getString("pass", "");
+                  cache = new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 16)) {
+                      @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
+                  };
+
                   FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(BG);
+                  main = new LinearLayout(this);
+                  root.addView(main);
 
-                  login = new LinearLayout(this);
-                  login.setOrientation(LinearLayout.VERTICAL);
-                  login.setPadding(80, 40, 80, 40);
-                  serverBox = field("Server URL (http://example.com:8080)", "server", InputType.TYPE_TEXT_VARIATION_URI);
-                  userBox = field("Username", "user", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-                  passBox = field("Password", "pass", InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                  loginButton = new Button(this);
-                  loginButton.setText("Login");
-                  loginButton.setOnClickListener(v -> connect());
-                  login.addView(loginButton);
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.addView(login);
-                  root.addView(scroll);
+                  LinearLayout rail = new LinearLayout(this);
+                  rail.setOrientation(LinearLayout.VERTICAL);
+                  rail.setGravity(Gravity.CENTER_VERTICAL);
+                  rail.setBackgroundColor(PANEL);
+                  String[] names = { "TV", "Movies", "Series", "Settings" };
+                  for (int i = 0; i < 4; i++) {
+                      final int index = i;
+                      tabs[i] = button(names[i]);
+                      tabs[i].setOnClickListener(v -> openTab(index));
+                      rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(56)));
+                  }
+                  main.addView(rail, new LinearLayout.LayoutParams(dp(96), -1));
 
-                  browser = new LinearLayout(this);
-                  browser.setPadding(40, 30, 40, 30);
-                  ListView categoryList = new ListView(this);
-                  channelList = new ListView(this);
-                  categoryAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
-                  channelAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
-                  categoryList.setAdapter(categoryAdapter);
-                  channelList.setAdapter(channelAdapter);
-                  categoryList.setOnItemClickListener((p, v, pos, id) -> showCategory(categoryAdapter.getItem(pos).id));
-                  channelList.setOnItemClickListener((p, v, pos, id) -> play(channelAdapter.getItem(pos).id));
-                  browser.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 1));
-                  browser.addView(channelList, new LinearLayout.LayoutParams(0, -1, 2));
-                  browser.setVisibility(View.GONE);
-                  root.addView(browser);
+                  LinearLayout content = new LinearLayout(this);
+                  content.setOrientation(LinearLayout.VERTICAL);
+                  content.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  main.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+                  title = text(20);
+                  status = text(14);
+                  content.addView(title);
+                  content.addView(status);
+
+                  browse = new LinearLayout(this);
+                  categoryList = list();
+                  itemList = list();
+                  categoryRows = new Rows(false);
+                  itemRows = new Rows(true);
+                  categoryList.setAdapter(categoryRows);
+                  itemList.setAdapter(itemRows);
+                  categoryList.setOnItemClickListener((p, v, pos, id) -> chooseCategory(pos));
+                  itemList.setOnItemClickListener((p, v, pos, id) -> chooseItem(pos));
+                  browse.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 1));
+                  browse.addView(itemList, new LinearLayout.LayoutParams(0, -1, 2));
+                  content.addView(browse, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  LinearLayout form = new LinearLayout(this);
+                  form.setOrientation(LinearLayout.VERTICAL);
+                  serverBox = field(form, "Server URL (http://example.com:8080)", server, InputType.TYPE_TEXT_VARIATION_URI);
+                  userBox = field(form, "Username", user, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                  passBox = field(form, "Password", pass, InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  Button save = button("Login / Reload");
+                  save.setOnClickListener(v -> login());
+                  form.addView(save);
+                  Button logout = button("Logout");
+                  logout.setOnClickListener(v -> logout());
+                  form.addView(logout);
+                  settings = new ScrollView(this);
+                  settings.addView(form);
+                  content.addView(settings, new LinearLayout.LayoutParams(-1, 0, 1));
 
                   DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                           .setAllowCrossProtocolRedirects(true);
@@ -176,137 +254,169 @@ jobs:
                           .build();
                   player.addListener(new Player.Listener() {
                       @Override public void onPlayerError(PlaybackException error) {
-                          toast("This channel is not playing");
+                          toast("This stream is not playing");
                       }
                   });
                   playerView = new PlayerView(this);
                   playerView.setPlayer(player);
-                  playerView.setUseController(false);
                   playerView.setBackgroundColor(0xFF000000);
+                  playerView.setFocusable(true);
                   playerView.setVisibility(View.GONE);
                   root.addView(playerView);
                   setContentView(root);
 
-                  if (serverBox.length() > 0 && userBox.length() > 0) connect();
+                  boolean ready = !server.isEmpty() && !user.isEmpty();
+                  openTab(ready ? LIVE : SETTINGS);
+                  tabs[ready ? LIVE : SETTINGS].requestFocus();
               }
 
-              private EditText field(String hint, String key, int type) {
+              private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density); }
+
+              private TextView text(int size) {
+                  TextView t = new TextView(this);
+                  t.setTextSize(size);
+                  t.setTextColor(0xFFFFFFFF);
+                  return t;
+              }
+
+              private Drawable highlight() {
+                  StateListDrawable d = new StateListDrawable();
+                  d.addState(new int[] { android.R.attr.state_pressed }, new ColorDrawable(FOCUS));
+                  d.addState(new int[] { android.R.attr.state_focused }, new ColorDrawable(FOCUS));
+                  d.addState(new int[] { android.R.attr.state_selected }, new ColorDrawable(CHOSEN));
+                  d.addState(new int[0], new ColorDrawable(0));
+                  return d;
+              }
+
+              private Button button(String label) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextColor(0xFFFFFFFF);
+                  b.setBackground(highlight());
+                  return b;
+              }
+
+              private ListView list() {
+                  ListView l = new ListView(this);
+                  l.setSelector(new ColorDrawable(0x99CC0000));
+                  l.setDivider(null);
+                  l.setPadding(dp(4), 0, dp(4), 0);
+                  return l;
+              }
+
+              private EditText field(LinearLayout parent, String hint, String value, int type) {
                   EditText e = new EditText(this);
                   e.setHint(hint);
+                  e.setHintTextColor(0xFF888888);
+                  e.setTextColor(0xFFFFFFFF);
                   e.setSingleLine(true);
                   e.setInputType(InputType.TYPE_CLASS_TEXT | type);
-                  e.setText(prefs.getString(key, ""));
-                  login.addView(e);
+                  e.setText(value);
+                  parent.addView(e);
                   return e;
               }
 
-              private void connect() {
-                  server = serverBox.getText().toString().trim();
-                  user = userBox.getText().toString().trim();
-                  pass = passBox.getText().toString().trim();
-                  if (server.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+              private void openTab(int index) {
+                  tab = index;
+                  seriesRequest++;
+                  openSeries = null;
+                  openSeason = null;
+                  for (int i = 0; i < 4; i++) tabs[i].setSelected(i == index);
+                  browse.setVisibility(index == SETTINGS ? View.GONE : View.VISIBLE);
+                  settings.setVisibility(index == SETTINGS ? View.VISIBLE : View.GONE);
+                  status.setText("");
+                  if (index == SETTINGS) {
+                      title.setText("Settings");
+                      return;
+                  }
+                  title.setText(new String[] { "TV Channels", "Movies", "Series" }[index]);
+                  Section s = sections[index];
+                  if (s.items == null) {
+                      categoryRows.show(new ArrayList<>(), -1);
+                      itemRows.show(new ArrayList<>(), -1);
+                      if (server.isEmpty() || user.isEmpty()) status.setText("Please login from Settings");
+                      else load(index);
+                  } else {
+                      categoryRows.show(s.categories, s.category);
+                      chooseCategory(s.category);
+                  }
+              }
+
+              private void login() {
+                  String address = serverBox.getText().toString().trim();
+                  String name = userBox.getText().toString().trim();
+                  String word = passBox.getText().toString().trim();
+                  if (address.isEmpty() || name.isEmpty() || word.isEmpty()) {
                       toast("Fill in all three fields");
                       return;
                   }
-                  if (!server.contains("://")) server = "http://" + server;
-                  while (server.endsWith("/")) server = server.substring(0, server.length() - 1);
-                  loginButton.setEnabled(false);
-                  toast("Loading...");
+                  if (!address.contains("://")) address = "http://" + address;
+                  while (address.endsWith("/")) address = address.substring(0, address.length() - 1);
+                  server = address;
+                  user = name;
+                  pass = word;
+                  prefs.edit().putString("server", server).putString("user", user).putString("pass", pass).apply();
+                  clearData();
+                  openTab(LIVE);
+                  tabs[LIVE].requestFocus();
+              }
 
-                  String api = server + "/player_api.php?username=" + Uri.encode(user)
-                          + "&password=" + Uri.encode(pass);
-                  new Thread(() -> {
+              private void logout() {
+                  server = user = pass = "";
+                  prefs.edit().clear().apply();
+                  serverBox.setText("");
+                  userBox.setText("");
+                  passBox.setText("");
+                  clearData();
+                  toast("Logged out");
+              }
+
+              private void clearData() {
+                  account++;
+                  for (int i = 0; i < sections.length; i++) sections[i] = new Section();
+                  cache.evictAll();
+              }
+
+              private String api(String action) {
+                  return server + "/player_api.php?username=" + Uri.encode(user)
+                          + "&password=" + Uri.encode(pass) + "&action=" + action;
+              }
+
+              // Each tab is downloaded only when it is first opened, to save memory.
+              private void load(int index) {
+                  Section s = sections[index];
+                  status.setText("Loading...");
+                  if (s.loading) return;
+                  s.loading = true;
+                  int forAccount = account;
+                  String kind = new String[] { "live", "vod", "series" }[index];
+                  String categoryUrl = api("get_" + kind + "_categories");
+                  String itemUrl = api(index == SERIES ? "get_series" : "get_" + kind + "_streams");
+                  network.execute(() -> {
                       try {
-                          JSONObject info = new JSONObject(get(api)).getJSONObject("user_info");
-                          if (info.optInt("auth", 0) != 1) throw new Exception("auth");
-                          JSONArray cats = new JSONArray(get(api + "&action=get_live_categories"));
-                          JSONArray streams = new JSONArray(get(api + "&action=get_live_streams"));
-                          List<Item> foundCats = new ArrayList<>();
-                          foundCats.add(new Item("All channels", "", ""));
-                          for (int i = 0; i < cats.length(); i++) {
-                              JSONObject o = cats.getJSONObject(i);
-                              foundCats.add(new Item(o.optString("category_name"), o.optString("category_id"), ""));
-                          }
-                          List<Item> found = new ArrayList<>();
-                          for (int i = 0; i < streams.length(); i++) {
-                              JSONObject o = streams.getJSONObject(i);
-                              found.add(new Item(o.optString("name"), o.optString("stream_id"), o.optString("category_id")));
-                          }
+                          List<Item> categories = readList(categoryUrl, index);
+                          categories.add(0, new Item("All", ""));
+                          List<Item> items = readList(itemUrl, index);
                           runOnUiThread(() -> {
-                              prefs.edit().putString("server", server).putString("user", user)
-                                      .putString("pass", pass).apply();
-                              channels.clear();
-                              channels.addAll(found);
-                              categoryAdapter.clear();
-                              categoryAdapter.addAll(foundCats);
-                              showCategory("");
-                              ((View) login.getParent()).setVisibility(View.GONE);
-                              browser.setVisibility(View.VISIBLE);
-                              browser.requestFocus();
-                              loginButton.setEnabled(true);
+                              if (forAccount != account) return;
+                              s.loading = false;
+                              s.categories = categories;
+                              s.items = items;
+                              s.category = categories.size() > 1 ? 1 : 0;
+                              if (tab == index) openTab(index);
                           });
-                      } catch (Exception e) {
+                      } catch (Exception | OutOfMemoryError e) {
                           runOnUiThread(() -> {
-                              loginButton.setEnabled(true);
-                              toast("Login failed. Check server, username and password");
+                              s.loading = false;
+                              if (forAccount == account && tab == index)
+                                  status.setText("Could not load. Check your login in Settings, then open this tab again.");
                           });
                       }
-                  }).start();
+                  });
               }
 
-              private String get(String address) throws Exception {
+              private HttpURLConnection connect(String address) throws IOException {
                   HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
                   c.setConnectTimeout(15000);
-                  c.setReadTimeout(60000);
-                  try (InputStream in = c.getInputStream()) {
-                      ByteArrayOutputStream out = new ByteArrayOutputStream();
-                      byte[] buffer = new byte[8192];
-                      int n;
-                      while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
-                      return out.toString("UTF-8");
-                  } finally {
-                      c.disconnect();
-                  }
-              }
-
-              private void showCategory(String id) {
-                  List<Item> shown = new ArrayList<>();
-                  for (Item c : channels) if (id.isEmpty() || id.equals(c.category)) shown.add(c);
-                  channelAdapter.clear();
-                  channelAdapter.addAll(shown);
-                  channelList.setSelection(0);
-              }
-
-              private void play(String id) {
-                  playerView.setVisibility(View.VISIBLE);
-                  browser.setVisibility(View.INVISIBLE);
-                  player.setMediaItem(MediaItem.fromUri(server + "/live/" + Uri.encode(user) + "/"
-                          + Uri.encode(pass) + "/" + id + ".ts"));
-                  player.prepare();
-                  player.play();
-              }
-
-              @Override
-              public boolean onKeyDown(int key, KeyEvent event) {
-                  if (key == KeyEvent.KEYCODE_BACK && playerView.getVisibility() == View.VISIBLE) {
-                      player.stop();
-                      playerView.setVisibility(View.GONE);
-                      browser.setVisibility(View.VISIBLE);
-                      channelList.requestFocus();
-                      return true;
-                  }
-                  return super.onKeyDown(key, event);
-              }
-
-              private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
-
-              @Override protected void onStop() { super.onStop(); player.pause(); }
-
-              @Override protected void onDestroy() { player.release(); super.onDestroy(); }
-          }
-          EOF_FILE
-      - run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: IPTV-Player-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          
