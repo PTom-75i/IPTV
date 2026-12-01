@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 2
-                  versionName "2.0"
+                  versionCode 3
+                  versionName "3.0"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -64,7 +64,7 @@ jobs:
               <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
               <application
                   android:label="IPTV Player"
-                  android:icon="@drawable/banner"
+                  android:icon="@drawable/logo"
                   android:banner="@drawable/banner"
                   android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.Material.NoActionBar">
@@ -92,11 +92,485 @@ jobs:
               <path android:fillColor="#FFFFFF" android:pathData="M125,50L215,90L125,130Z" />
           </vector>
           EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/logo.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
+                  android:pathData="M36,12L54,30L72,12" />
+              <path android:fillColor="#E53935"
+                  android:pathData="M20,28H88Q100,28 100,40V84Q100,96 88,96H20Q8,96 8,84V40Q8,28 20,28Z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M43,45L74,62L43,79Z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/iptv
+          cat > app/src/main/java/com/example/iptv/PlayerScreen.java <<'EOF_FILE'
+          package com.example.iptv;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Context;
+          import android.media.AudioManager;
+          import android.net.Uri;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import androidx.media3.common.C;
+          import androidx.media3.common.Format;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.Player;
+          import androidx.media3.common.TrackSelectionOverride;
+          import androidx.media3.common.Tracks;
+          import androidx.media3.datasource.DefaultDataSource;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.ui.AspectRatioFrameLayout;
+          import androidx.media3.ui.PlayerView;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+
+          /** Full screen player with VLC-like controls. */
+          class PlayerScreen extends FrameLayout {
+              interface Host {
+                  void step(int direction);
+              }
+
+              private final Activity activity;
+              private final Host host;
+              private final ExoPlayer player;
+              private final PlayerView video;
+              private final LinearLayout top, bottom;
+              private final TextView title, time, hint;
+              private final SeekBar seek;
+              private final Button playButton, lockButton;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private boolean live, locked;
+              private int aspect = 0, speed = 2;
+              private float downX, downY, lastY;
+              private long downPosition, target;
+              private int gesture;
+
+              private final Runnable hide = this::hideControls;
+              private final Runnable hideHint;
+              private final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      update();
+                      handler.postDelayed(this, 500);
+                  }
+              };
+
+              PlayerScreen(Activity activity, Host host) {
+                  super(activity);
+                  this.activity = activity;
+                  this.host = host;
+                  setBackgroundColor(0xFF000000);
+
+                  DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                          .setAllowCrossProtocolRedirects(true);
+                  player = new ExoPlayer.Builder(activity)
+                          .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(activity, http)))
+                          .build();
+                  player.addListener(new Player.Listener() {
+                      @Override public void onPlayerError(PlaybackException error) {
+                          showHint("This stream is not playing");
+                      }
+                  });
+                  video = new PlayerView(activity);
+                  video.setUseController(false);
+                  video.setPlayer(player);
+                  video.setFocusable(false);
+                  addView(video);
+
+                  title = label(18);
+                  top = bar();
+                  top.addView(title);
+                  addView(top, new LayoutParams(-1, -2, Gravity.TOP));
+
+                  hint = label(22);
+                  hint.setBackgroundColor(0xAA000000);
+                  hint.setPadding(dp(16), dp(8), dp(16), dp(8));
+                  hint.setVisibility(GONE);
+                  addView(hint, new LayoutParams(-2, -2, Gravity.CENTER));
+                  hideHint = () -> hint.setVisibility(GONE);
+
+                  bottom = bar();
+                  LinearLayout timeline = new LinearLayout(activity);
+                  timeline.setGravity(Gravity.CENTER_VERTICAL);
+                  seek = new SeekBar(activity);
+                  seek.setMax(1000);
+                  seek.setKeyProgressIncrement(10);
+                  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                          long duration = player.getDuration();
+                          if (fromUser && duration != C.TIME_UNSET) player.seekTo(duration * progress / 1000);
+                          if (fromUser) keepControls();
+                      }
+                      @Override public void onStartTrackingTouch(SeekBar bar) { handler.removeCallbacks(hide); }
+                      @Override public void onStopTrackingTouch(SeekBar bar) { keepControls(); }
+                  });
+                  time = label(13);
+                  timeline.addView(seek, new LinearLayout.LayoutParams(0, -2, 1));
+                  timeline.addView(time);
+                  bottom.addView(timeline);
+
+                  LinearLayout main = new LinearLayout(activity);
+                  main.setGravity(Gravity.CENTER);
+                  button(main, "Prev", () -> host.step(-1));
+                  button(main, "-10s", () -> jump(-10000));
+                  playButton = button(main, "Pause", this::toggle);
+                  button(main, "+10s", () -> jump(10000));
+                  button(main, "Next", () -> host.step(1));
+                  button(main, "Vol -", () -> volume(AudioManager.ADJUST_LOWER));
+                  button(main, "Vol +", () -> volume(AudioManager.ADJUST_RAISE));
+                  button(main, "Mute", () -> {
+                      boolean mute = player.getVolume() > 0;
+                      player.setVolume(mute ? 0f : 1f);
+                      showHint(mute ? "Muted" : "Sound on");
+                  });
+                  bottom.addView(main);
+
+                  LinearLayout more = new LinearLayout(activity);
+                  more.setGravity(Gravity.CENTER);
+                  button(more, "Audio", () -> chooseTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
+                  button(more, "Subtitle", () -> chooseTrack(C.TRACK_TYPE_TEXT, "Subtitle"));
+                  button(more, "Quality", () -> chooseTrack(C.TRACK_TYPE_VIDEO, "Video quality"));
+                  button(more, "Aspect", this::nextAspect);
+                  button(more, "Speed", this::nextSpeed);
+                  lockButton = button(more, "Lock", () -> {
+                      locked = true;
+                      hideControls();
+                      showHint("Locked. Long press the screen or press Back to unlock");
+                  });
+                  bottom.addView(more);
+                  addView(bottom, new LayoutParams(-1, -2, Gravity.BOTTOM));
+                  hideControls();
+              }
+
+              private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density); }
+
+              private TextView label(int size) {
+                  TextView t = new TextView(activity);
+                  t.setTextSize(size);
+                  t.setTextColor(0xFFFFFFFF);
+                  return t;
+              }
+
+              private LinearLayout bar() {
+                  LinearLayout l = new LinearLayout(activity);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setBackgroundColor(0xBB000000);
+                  l.setPadding(dp(16), dp(8), dp(16), dp(8));
+                  return l;
+              }
+
+              private Button button(LinearLayout row, String name, Runnable action) {
+                  Button b = new Button(activity);
+                  b.setText(name);
+                  b.setAllCaps(false);
+                  b.setTextSize(13);
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setPadding(dp(2), 0, dp(2), 0);
+                  b.setTextColor(0xFFFFFFFF);
+                  b.setBackground(MainActivity.highlight());
+                  b.setOnClickListener(v -> {
+                      keepControls();
+                      action.run();
+                  });
+                  row.addView(b, new LinearLayout.LayoutParams(0, dp(44), 1));
+                  return b;
+              }
+
+              void open(String name, String url, boolean isLive) {
+                  live = isLive;
+                  title.setText(name);
+                  seek.setVisibility(live ? INVISIBLE : VISIBLE);
+                  player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                          .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
+                  player.setPlaybackSpeed(1f);
+                  speed = 2;
+                  player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
+                  player.prepare();
+                  player.play();
+                  setVisibility(VISIBLE);
+                  handler.removeCallbacks(tick);
+                  handler.post(tick);
+                  if (!locked) showControls();
+                  requestFocusIfIdle();
+              }
+
+              private void requestFocusIfIdle() {
+                  if (bottom.getVisibility() != VISIBLE) requestFocus();
+                  else if (!bottom.hasFocus()) playButton.requestFocus();
+              }
+
+              void close() {
+                  handler.removeCallbacksAndMessages(null);
+                  player.stop();
+                  player.clearMediaItems();
+                  locked = false;
+                  hideControls();
+                  hint.setVisibility(GONE);
+                  WindowManager.LayoutParams p = activity.getWindow().getAttributes();
+                  p.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                  activity.getWindow().setAttributes(p);
+                  setVisibility(GONE);
+              }
+
+              void pause() { player.pause(); }
+
+              void release() {
+                  handler.removeCallbacksAndMessages(null);
+                  player.release();
+              }
+
+              /** Returns true if Back was used up here. */
+              boolean back() {
+                  if (locked) {
+                      locked = false;
+                      showControls();
+                      return true;
+                  }
+                  if (bottom.getVisibility() == VISIBLE) {
+                      hideControls();
+                      return true;
+                  }
+                  return false;
+              }
+
+              private void showControls() {
+                  boolean wasHidden = bottom.getVisibility() != VISIBLE;
+                  top.setVisibility(VISIBLE);
+                  bottom.setVisibility(VISIBLE);
+                  if (wasHidden) playButton.requestFocus();
+                  keepControls();
+              }
+
+              private void keepControls() {
+                  handler.removeCallbacks(hide);
+                  handler.postDelayed(hide, 6000);
+              }
+
+              private void hideControls() {
+                  top.setVisibility(GONE);
+                  bottom.setVisibility(GONE);
+                  setFocusable(true);
+                  setFocusableInTouchMode(true);
+                  requestFocus();
+              }
+
+              private void showHint(String message) {
+                  hint.setText(message);
+                  hint.setVisibility(VISIBLE);
+                  handler.removeCallbacks(hideHint);
+                  handler.postDelayed(hideHint, 1500);
+              }
+
+              private static String clock(long ms) {
+                  long s = Math.max(0, ms / 1000);
+                  return String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+              }
+
+              private void update() {
+                  playButton.setText(player.getPlayWhenReady() ? "Pause" : "Play");
+                  long duration = player.getDuration();
+                  if (live || duration == C.TIME_UNSET || duration <= 0) {
+                      time.setText(live ? "LIVE" : "");
+                      return;
+                  }
+                  long position = player.getCurrentPosition();
+                  if (!seek.isPressed()) seek.setProgress((int) (position * 1000 / duration));
+                  time.setText(clock(position) + " / " + clock(duration));
+              }
+
+              private void toggle() {
+                  if (player.getPlayWhenReady()) player.pause(); else player.play();
+                  update();
+              }
+
+              private void jump(long ms) {
+                  if (!player.isCurrentMediaItemSeekable()) {
+                      showHint("Seeking is not available");
+                      return;
+                  }
+                  long position = Math.max(0, player.getCurrentPosition() + ms);
+                  player.seekTo(position);
+                  showHint(clock(position));
+              }
+
+              private void volume(int direction) {
+                  AudioManager audio = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+                  audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+              }
+
+              private void nextAspect() {
+                  int[] modes = { AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_FILL,
+                          AspectRatioFrameLayout.RESIZE_MODE_ZOOM };
+                  aspect = (aspect + 1) % modes.length;
+                  video.setResizeMode(modes[aspect]);
+                  showHint(new String[] { "Fit", "Stretch", "Zoom" }[aspect]);
+              }
+
+              private void nextSpeed() {
+                  if (live) {
+                      showHint("Speed is for movies and series");
+                      return;
+                  }
+                  float[] speeds = { 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f };
+                  speed = (speed + 1) % speeds.length;
+                  player.setPlaybackSpeed(speeds[speed]);
+                  showHint("Speed " + speeds[speed] + "x");
+              }
+
+              private void chooseTrack(int type, String heading) {
+                  List<String> names = new ArrayList<>();
+                  List<TrackSelectionOverride> choices = new ArrayList<>();
+                  names.add(type == C.TRACK_TYPE_TEXT ? "Off" : "Auto");
+                  choices.add(null);
+                  for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+                      if (group.getType() != type) continue;
+                      for (int i = 0; i < group.length; i++) {
+                          if (!group.isTrackSupported(i)) continue;
+                          Format f = group.getTrackFormat(i);
+                          String name = type == C.TRACK_TYPE_VIDEO && f.height > 0 ? f.height + "p"
+                                  : f.label != null ? f.label
+                                  : f.language != null ? new Locale(f.language).getDisplayLanguage(Locale.ENGLISH)
+                                  : "Track " + names.size();
+                          names.add(name);
+                          choices.add(new TrackSelectionOverride(group.getMediaTrackGroup(), i));
+                      }
+                  }
+                  if (choices.size() == 1) {
+                      showHint("No " + heading.toLowerCase(Locale.US) + " found");
+                      return;
+                  }
+                  handler.removeCallbacks(hide);
+                  new AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                          .setTitle(heading)
+                          .setItems(names.toArray(new String[0]), (dialog, which) -> {
+                              boolean off = which == 0 && type == C.TRACK_TYPE_TEXT;
+                              androidx.media3.common.TrackSelectionParameters.Builder b =
+                                      player.getTrackSelectionParameters().buildUpon()
+                                              .clearOverridesOfType(type)
+                                              .setTrackTypeDisabled(type, off);
+                              if (which > 0) b.setOverrideForType(choices.get(which));
+                              player.setTrackSelectionParameters(b.build());
+                          })
+                          .setOnDismissListener(dialog -> keepControls())
+                          .show();
+              }
+
+              /** Remote control and keyboard. Returns true if the key was used. */
+              boolean key(KeyEvent event) {
+                  int code = event.getKeyCode();
+                  boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+                  if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_VOLUME_UP
+                          || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE) return false;
+                  if (locked) return true;
+                  if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                      if (down) toggle();
+                      return true;
+                  }
+                  if (code == KeyEvent.KEYCODE_CHANNEL_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                      if (down) host.step(-1);
+                      return true;
+                  }
+                  if (code == KeyEvent.KEYCODE_CHANNEL_DOWN || code == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                      if (down) host.step(1);
+                      return true;
+                  }
+                  if (bottom.getVisibility() == VISIBLE) {
+                      keepControls();
+                      return false;
+                  }
+                  if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                      if (down) {
+                          if (live) host.step(code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
+                          else showControls();
+                      }
+                      return true;
+                  }
+                  if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                      if (down && !live) jump(code == KeyEvent.KEYCODE_DPAD_LEFT ? -10000 : 10000);
+                      return true;
+                  }
+                  if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                          || code == KeyEvent.KEYCODE_MENU) {
+                      // show on release, so the same press does not also click a button
+                      if (!down) showControls();
+                      return true;
+                  }
+                  return false;
+              }
+
+              /** Touch: tap for controls; swipe left side = brightness, right side = volume, sideways = seek. */
+              @Override
+              public boolean onTouchEvent(MotionEvent e) {
+                  float x = e.getX(), y = e.getY();
+                  switch (e.getActionMasked()) {
+                      case MotionEvent.ACTION_DOWN:
+                          downX = x;
+                          downY = lastY = y;
+                          downPosition = player.getCurrentPosition();
+                          gesture = 0;
+                          break;
+                      case MotionEvent.ACTION_MOVE:
+                          if (locked) break;
+                          if (gesture == 0 && Math.abs(x - downX) > dp(30)) gesture = 1;
+                          if (gesture == 0 && Math.abs(y - downY) > dp(30)) gesture = downX < getWidth() / 2 ? 2 : 3;
+                          if (gesture == 1 && !live && player.isCurrentMediaItemSeekable()) {
+                              target = Math.max(0, downPosition + (long) ((x - downX) / getWidth() * 120000));
+                              showHint(clock(target));
+                          } else if (gesture >= 2 && Math.abs(y - lastY) > dp(20)) {
+                              boolean up = y < lastY;
+                              lastY = y;
+                              if (gesture == 3) {
+                                  volume(up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER);
+                              } else {
+                                  WindowManager.LayoutParams p = activity.getWindow().getAttributes();
+                                  float now = p.screenBrightness < 0 ? 0.5f : p.screenBrightness;
+                                  p.screenBrightness = Math.max(0.05f, Math.min(1f, now + (up ? 0.07f : -0.07f)));
+                                  activity.getWindow().setAttributes(p);
+                                  showHint("Brightness " + Math.round(p.screenBrightness * 100) + "%");
+                              }
+                          }
+                          break;
+                      case MotionEvent.ACTION_UP:
+                          if (locked) {
+                              if (e.getEventTime() - e.getDownTime() > 800) {
+                                  locked = false;
+                                  showControls();
+                              }
+                          } else if (gesture == 1 && !live && player.isCurrentMediaItemSeekable()) {
+                              player.seekTo(target);
+                          } else if (gesture == 0) {
+                              if (bottom.getVisibility() == VISIBLE) hideControls(); else showControls();
+                          }
+                          break;
+                      default:
+                          break;
+                  }
+                  return true;
+              }
+          }
+          EOF_FILE
           mkdir -p app/src/main/java/com/example/iptv
           cat > app/src/main/java/com/example/iptv/MainActivity.java <<'EOF_FILE'
           package com.example.iptv;
 
           import android.app.Activity;
+          import android.content.ActivityNotFoundException;
+          import android.content.Intent;
           import android.content.SharedPreferences;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
@@ -105,7 +579,9 @@ jobs:
           import android.graphics.drawable.StateListDrawable;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.text.Editable;
           import android.text.InputType;
+          import android.text.TextWatcher;
           import android.text.TextUtils;
           import android.util.JsonReader;
           import android.util.JsonToken;
@@ -114,16 +590,10 @@ jobs:
           import android.view.KeyEvent;
           import android.view.View;
           import android.view.ViewGroup;
+          import android.view.inputmethod.EditorInfo;
           import android.view.WindowManager;
           import android.widget.*;
-          import androidx.media3.common.MediaItem;
-          import androidx.media3.common.PlaybackException;
-          import androidx.media3.common.Player;
-          import androidx.media3.datasource.DefaultDataSource;
-          import androidx.media3.datasource.DefaultHttpDataSource;
-          import androidx.media3.exoplayer.ExoPlayer;
-          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
-          import androidx.media3.ui.PlayerView;
+          import java.io.BufferedReader;
           import java.io.ByteArrayOutputStream;
           import java.io.IOException;
           import java.io.InputStream;
@@ -132,10 +602,15 @@ jobs:
           import java.net.URL;
           import java.util.ArrayList;
           import java.util.Collections;
+          import java.util.HashSet;
           import java.util.Iterator;
           import java.util.List;
+          import java.util.Locale;
+          import java.util.Set;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
           import org.json.JSONArray;
           import org.json.JSONObject;
 
@@ -144,7 +619,7 @@ jobs:
               private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, FOCUS = 0xFFCC0000, CHOSEN = 0xFF3A3A3A;
 
               private static class Item {
-                  String name = "", id = "", category = "", icon = "", ext = "";
+                  String name = "", id = "", category = "", icon = "", ext = "", url = "";
                   List<Item> children;
                   Item() {}
                   Item(String name, String id) { this.name = name; this.id = id; }
@@ -169,8 +644,13 @@ jobs:
               private TextView title, status;
               private EditText serverBox, userBox, passBox;
 
-              private ExoPlayer player;
-              private PlayerView playerView;
+              private static final int PICK_FILE = 1;
+              private static final String FAVORITES = "*favorites*";
+
+              private PlayerScreen screen;
+              private View splash;
+              private EditText searchBox, m3uBox;
+              private String m3u = "";
               private List<Item> queue;
               private int queueIndex;
 
@@ -188,6 +668,7 @@ jobs:
                   server = prefs.getString("server", "");
                   user = prefs.getString("user", "");
                   pass = prefs.getString("pass", "");
+                  m3u = prefs.getString("m3u", "");
                   cache = new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 16)) {
                       @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
                   };
@@ -205,7 +686,10 @@ jobs:
                   for (int i = 0; i < 4; i++) {
                       final int index = i;
                       tabs[i] = button(names[i]);
-                      tabs[i].setOnClickListener(v -> openTab(index));
+                      tabs[i].setOnClickListener(v -> {
+                          searchBox.setText("");
+                          openTab(index);
+                      });
                       rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(56)));
                   }
                   main.addView(rail, new LinearLayout.LayoutParams(dp(96), -1));
@@ -216,7 +700,19 @@ jobs:
                   main.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
                   title = text(20);
                   status = text(14);
-                  content.addView(title);
+                  LinearLayout header = new LinearLayout(this);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                  searchBox = field(header, "Search", "", 0);
+                  searchBox.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                  searchBox.addTextChangedListener(new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) {}
+                      @Override public void onTextChanged(CharSequence t, int a, int b, int c) {}
+                      @Override public void afterTextChanged(Editable t) {
+                          if (tab != SETTINGS) chooseCategory(sections[tab].category);
+                      }
+                  });
+                  content.addView(header);
                   content.addView(status);
 
                   browse = new LinearLayout(this);
@@ -228,6 +724,10 @@ jobs:
                   itemList.setAdapter(itemRows);
                   categoryList.setOnItemClickListener((p, v, pos, id) -> chooseCategory(pos));
                   itemList.setOnItemClickListener((p, v, pos, id) -> chooseItem(pos));
+                  itemList.setOnItemLongClickListener((p, v, pos, id) -> {
+                      toggleFavorite(pos);
+                      return true;
+                  });
                   browse.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 1));
                   browse.addView(itemList, new LinearLayout.LayoutParams(0, -1, 2));
                   content.addView(browse, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -237,9 +737,17 @@ jobs:
                   serverBox = field(form, "Server URL (http://example.com:8080)", server, InputType.TYPE_TEXT_VARIATION_URI);
                   userBox = field(form, "Username", user, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
                   passBox = field(form, "Password", pass, InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                  Button save = button("Login / Reload");
+                  Button save = button("Xtream Login / Reload");
                   save.setOnClickListener(v -> login());
                   form.addView(save);
+                  m3uBox = field(form, "M3U playlist URL", m3u.startsWith("content:") ? "" : m3u,
+                          InputType.TYPE_TEXT_VARIATION_URI);
+                  Button loadM3u = button("Load M3U URL");
+                  loadM3u.setOnClickListener(v -> useM3u(m3uBox.getText().toString().trim()));
+                  form.addView(loadM3u);
+                  Button file = button("Open M3U file");
+                  file.setOnClickListener(v -> pickFile());
+                  form.addView(file);
                   Button logout = button("Logout");
                   logout.setOnClickListener(v -> logout());
                   form.addView(logout);
@@ -247,27 +755,39 @@ jobs:
                   settings.addView(form);
                   content.addView(settings, new LinearLayout.LayoutParams(-1, 0, 1));
 
-                  DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                          .setAllowCrossProtocolRedirects(true);
-                  player = new ExoPlayer.Builder(this)
-                          .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(this, http)))
-                          .build();
-                  player.addListener(new Player.Listener() {
-                      @Override public void onPlayerError(PlaybackException error) {
-                          toast("This stream is not playing");
-                      }
-                  });
-                  playerView = new PlayerView(this);
-                  playerView.setPlayer(player);
-                  playerView.setBackgroundColor(0xFF000000);
-                  playerView.setFocusable(true);
-                  playerView.setVisibility(View.GONE);
-                  root.addView(playerView);
+                  screen = new PlayerScreen(this, this::step);
+                  screen.setVisibility(View.GONE);
+                  root.addView(screen);
+
+                  LinearLayout intro = new LinearLayout(this);
+                  intro.setOrientation(LinearLayout.VERTICAL);
+                  intro.setGravity(Gravity.CENTER);
+                  intro.setBackgroundColor(BG);
+                  intro.setClickable(true);
+                  ImageView logo = new ImageView(this);
+                  logo.setImageResource(R.drawable.logo);
+                  intro.addView(logo, new LinearLayout.LayoutParams(dp(140), dp(140)));
+                  TextView name = text(28);
+                  name.setText("IPTV Player");
+                  name.setGravity(Gravity.CENTER);
+                  intro.addView(name);
+                  root.addView(intro);
+                  splash = intro;
+                  logo.setAlpha(0f);
+                  logo.animate().alpha(1f).setDuration(700);
                   setContentView(root);
 
-                  boolean ready = !server.isEmpty() && !user.isEmpty();
+                  boolean ready = hasSource();
                   openTab(ready ? LIVE : SETTINGS);
-                  tabs[ready ? LIVE : SETTINGS].requestFocus();
+                  root.postDelayed(() -> {
+                      root.removeView(splash);
+                      splash = null;
+                      tabs[tab].requestFocus();
+                  }, 1600);
+              }
+
+              private boolean hasSource() {
+                  return !m3u.isEmpty() || (!server.isEmpty() && !user.isEmpty());
               }
 
               private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density); }
@@ -279,7 +799,7 @@ jobs:
                   return t;
               }
 
-              private Drawable highlight() {
+              static Drawable highlight() {
                   StateListDrawable d = new StateListDrawable();
                   d.addState(new int[] { android.R.attr.state_pressed }, new ColorDrawable(FOCUS));
                   d.addState(new int[] { android.R.attr.state_focused }, new ColorDrawable(FOCUS));
@@ -312,6 +832,7 @@ jobs:
                   e.setTextColor(0xFFFFFFFF);
                   e.setSingleLine(true);
                   e.setInputType(InputType.TYPE_CLASS_TEXT | type);
+                  e.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
                   e.setText(value);
                   parent.addView(e);
                   return e;
@@ -323,6 +844,7 @@ jobs:
                   openSeries = null;
                   openSeason = null;
                   for (int i = 0; i < 4; i++) tabs[i].setSelected(i == index);
+                  searchBox.setVisibility(index == SETTINGS ? View.GONE : View.VISIBLE);
                   browse.setVisibility(index == SETTINGS ? View.GONE : View.VISIBLE);
                   settings.setVisibility(index == SETTINGS ? View.VISIBLE : View.GONE);
                   status.setText("");
@@ -335,7 +857,8 @@ jobs:
                   if (s.items == null) {
                       categoryRows.show(new ArrayList<>(), -1);
                       itemRows.show(new ArrayList<>(), -1);
-                      if (server.isEmpty() || user.isEmpty()) status.setText("Please login from Settings");
+                      if (!hasSource()) status.setText("Please add Xtream login or M3U playlist in Settings");
+                      else if (!m3u.isEmpty()) loadM3u();
                       else load(index);
                   } else {
                       categoryRows.show(s.categories, s.category);
@@ -356,15 +879,18 @@ jobs:
                   server = address;
                   user = name;
                   pass = word;
-                  prefs.edit().putString("server", server).putString("user", user).putString("pass", pass).apply();
+                  m3u = "";
+                  prefs.edit().putString("server", server).putString("user", user).putString("pass", pass)
+                          .remove("m3u").apply();
                   clearData();
                   openTab(LIVE);
                   tabs[LIVE].requestFocus();
               }
 
               private void logout() {
-                  server = user = pass = "";
-                  prefs.edit().clear().apply();
+                  server = user = pass = m3u = "";
+                  prefs.edit().remove("server").remove("user").remove("pass").remove("m3u").apply();
+                  m3uBox.setText("");
                   serverBox.setText("");
                   userBox.setText("");
                   passBox.setText("");
@@ -376,6 +902,153 @@ jobs:
                   account++;
                   for (int i = 0; i < sections.length; i++) sections[i] = new Section();
                   cache.evictAll();
+              }
+
+              private void useM3u(String address) {
+                  if (address.isEmpty()) {
+                      toast("Enter a playlist URL");
+                      return;
+                  }
+                  if (!address.contains("://")) address = "http://" + address;
+                  m3u = address;
+                  prefs.edit().putString("m3u", m3u).apply();
+                  clearData();
+                  searchBox.setText("");
+                  openTab(LIVE);
+                  tabs[LIVE].requestFocus();
+              }
+
+              private void pickFile() {
+                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                  intent.setType("*/*");
+                  try {
+                      startActivityForResult(intent, PICK_FILE);
+                  } catch (ActivityNotFoundException e) {
+                      toast("This device has no file picker. Use a playlist URL");
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int request, int result, Intent data) {
+                  super.onActivityResult(request, result, data);
+                  if (request != PICK_FILE || result != RESULT_OK || data == null || data.getData() == null) return;
+                  Uri uri = data.getData();
+                  try {
+                      getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                  } catch (SecurityException ignored) {
+                      // the file still opens now, it just may not reopen next time
+                  }
+                  useM3u(uri.toString());
+              }
+
+              private static String attribute(Pattern pattern, String line) {
+                  Matcher m = pattern.matcher(line);
+                  return m.find() ? m.group(1) : "";
+              }
+
+              // One playlist fills all three tabs. Movies and series are recognised by their link.
+              private void loadM3u() {
+                  status.setText("Loading...");
+                  Section first = sections[LIVE];
+                  if (first.loading) return;
+                  first.loading = true;
+                  int forAccount = account;
+                  String address = m3u;
+                  network.execute(() -> {
+                      try {
+                          List<List<Item>> items = new ArrayList<>();
+                          List<Set<String>> groups = new ArrayList<>();
+                          for (int i = 0; i < 3; i++) {
+                              items.add(new ArrayList<>());
+                              groups.add(new java.util.LinkedHashSet<>());
+                          }
+                          Pattern group = Pattern.compile("group-title=\"([^\"]*)\"");
+                          Pattern logo = Pattern.compile("tvg-logo=\"([^\"]*)\"");
+                          InputStream in = address.startsWith("content:")
+                                  ? getContentResolver().openInputStream(Uri.parse(address))
+                                  : connect(address).getInputStream();
+                          try (BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"))) {
+                              Item item = null;
+                              String line;
+                              while ((line = r.readLine()) != null) {
+                                  line = line.trim();
+                                  if (line.startsWith("#EXTINF")) {
+                                      item = new Item();
+                                      item.category = attribute(group, line);
+                                      item.icon = attribute(logo, line);
+                                      boolean quoted = false;
+                                      for (int i = 0; i < line.length(); i++) {
+                                          char ch = line.charAt(i);
+                                          if (ch == '"') quoted = !quoted;
+                                          else if (ch == ',' && !quoted) {
+                                              item.name = line.substring(i + 1).trim();
+                                              break;
+                                          }
+                                      }
+                                  } else if (item != null && !line.isEmpty() && !line.startsWith("#")) {
+                                      item.url = line;
+                                      int kind = line.contains("/movie/") ? MOVIE : line.contains("/series/") ? SERIES : LIVE;
+                                      items.get(kind).add(item);
+                                      if (!item.category.isEmpty()) groups.get(kind).add(item.category);
+                                      item = null;
+                                  }
+                              }
+                          }
+                          if (items.get(LIVE).isEmpty() && items.get(MOVIE).isEmpty() && items.get(SERIES).isEmpty())
+                              throw new IOException("empty playlist");
+                          runOnUiThread(() -> {
+                              if (forAccount != account) return;
+                              for (int i = 0; i < 3; i++) {
+                                  Section s = sections[i];
+                                  s.loading = false;
+                                  s.items = items.get(i);
+                                  s.categories = new ArrayList<>();
+                                  for (String g : groups.get(i)) s.categories.add(new Item(g, g));
+                                  addFixedCategories(s.categories);
+                                  s.category = 0;
+                              }
+                              if (tab != SETTINGS) openTab(tab);
+                          });
+                      } catch (Exception | OutOfMemoryError e) {
+                          runOnUiThread(() -> {
+                              first.loading = false;
+                              if (forAccount == account && tab != SETTINGS) status.setText("Could not load the playlist");
+                          });
+                      }
+                  });
+              }
+
+              private void addFixedCategories(List<Item> categories) {
+                  categories.add(0, new Item("All", ""));
+                  categories.add(1, new Item("\u2605 Favorites", FAVORITES));
+              }
+
+              private String favoriteName(int index) {
+                  String source = m3u.isEmpty() ? server + "|" + user : m3u;
+                  return "fav" + index + "_" + source.hashCode();
+              }
+
+              private Set<String> favorites() {
+                  return new HashSet<>(prefs.getStringSet(favoriteName(tab), new HashSet<>()));
+              }
+
+              private static String favoriteKey(Item item) {
+                  return item.url.isEmpty() ? item.id : item.url;
+              }
+
+              private void toggleFavorite(int position) {
+                  // seasons and episodes cannot be favorites, only the series itself
+                  if (openSeries != null) return;
+                  Item item = itemRows.data.get(position);
+                  Set<String> set = favorites();
+                  boolean added = set.add(favoriteKey(item));
+                  if (!added) set.remove(favoriteKey(item));
+                  prefs.edit().putStringSet(favoriteName(tab), set).apply();
+                  toast(added ? "Added to Favorites" : "Removed from Favorites");
+                  if (!added && FAVORITES.equals(sections[tab].categories.get(sections[tab].category).id))
+                      chooseCategory(sections[tab].category);
+                  else itemRows.notifyDataSetChanged();
               }
 
               private String api(String action) {
@@ -396,14 +1069,14 @@ jobs:
                   network.execute(() -> {
                       try {
                           List<Item> categories = readList(categoryUrl, index);
-                          categories.add(0, new Item("All", ""));
+                          addFixedCategories(categories);
                           List<Item> items = readList(itemUrl, index);
                           runOnUiThread(() -> {
                               if (forAccount != account) return;
                               s.loading = false;
                               s.categories = categories;
                               s.items = items;
-                              s.category = categories.size() > 1 ? 1 : 0;
+                              s.category = categories.size() > 2 ? 2 : 0;
                               if (tab == index) openTab(index);
                           });
                       } catch (Exception | OutOfMemoryError e) {
@@ -474,15 +1147,24 @@ jobs:
                   status.setText("");
                   categoryRows.show(s.categories, position);
                   String id = s.categories.get(position).id;
+                  // a search looks through the whole tab
+                  String query = searchBox.getText().toString().trim().toLowerCase(Locale.ROOT);
+                  Set<String> favorite = favorites();
                   List<Item> shown = new ArrayList<>();
-                  for (Item item : s.items) if (position == 0 || id.equals(item.category)) shown.add(item);
+                  for (Item item : s.items) {
+                      boolean match;
+                      if (!query.isEmpty()) match = item.name.toLowerCase(Locale.ROOT).contains(query);
+                      else if (FAVORITES.equals(id)) match = favorite.contains(favoriteKey(item));
+                      else match = position == 0 || id.equals(item.category);
+                      if (match) shown.add(item);
+                  }
                   itemRows.show(shown, -1);
                   itemList.setSelection(0);
               }
 
               private void chooseItem(int position) {
                   Item item = itemRows.data.get(position);
-                  if (tab != SERIES) {
+                  if (tab != SERIES || !item.url.isEmpty()) {
                       play(itemRows.data, position);
                   } else if (openSeries == null) {
                       loadSeries(item);
@@ -558,51 +1240,45 @@ jobs:
               private void play(List<Item> items, int position) {
                   queue = new ArrayList<>(items);
                   queueIndex = position;
-                  playerView.setVisibility(View.VISIBLE);
-                  playerView.setUseController(tab != LIVE);
-                  playerView.requestFocus();
                   main.setVisibility(View.INVISIBLE);
                   start();
               }
 
               private void start() {
                   Item item = queue.get(queueIndex);
-                  String folder = tab == LIVE ? "live" : tab == MOVIE ? "movie" : "series";
-                  String ext = tab == LIVE ? "ts" : item.ext.isEmpty() ? "mp4" : item.ext;
-                  player.setMediaItem(MediaItem.fromUri(server + "/" + folder + "/" + Uri.encode(user) + "/"
-                          + Uri.encode(pass) + "/" + item.id + "." + ext));
-                  player.prepare();
-                  player.play();
-                  if (tab == LIVE) toast(item.name);
+                  String url = item.url;
+                  if (url.isEmpty()) {
+                      String folder = tab == LIVE ? "live" : tab == MOVIE ? "movie" : "series";
+                      String ext = tab == LIVE ? "ts" : item.ext.isEmpty() ? "mp4" : item.ext;
+                      url = server + "/" + folder + "/" + Uri.encode(user) + "/" + Uri.encode(pass)
+                              + "/" + item.id + "." + ext;
+                  }
+                  screen.open(item.name, url, tab == LIVE);
+              }
+
+              private void step(int direction) {
+                  queueIndex = (queueIndex + direction + queue.size()) % queue.size();
+                  start();
               }
 
               @Override
               public boolean dispatchKeyEvent(KeyEvent event) {
-                  int key = event.getKeyCode();
-                  if (playerView.getVisibility() == View.VISIBLE && key != KeyEvent.KEYCODE_BACK) {
-                      if (tab == LIVE) {
-                          int step = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_CHANNEL_UP ? -1
-                                  : key == KeyEvent.KEYCODE_DPAD_DOWN || key == KeyEvent.KEYCODE_CHANNEL_DOWN ? 1 : 0;
-                          if (step != 0) {
-                              if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                                  queueIndex = (queueIndex + step + queue.size()) % queue.size();
-                                  start();
-                              }
-                              return true;
-                          }
-                      } else if (playerView.dispatchKeyEvent(event)) {
-                          return true;
-                      }
+                  if (splash != null) return true;
+                  if (screen.getVisibility() == View.VISIBLE) {
+                      if (screen.key(event)) return true;
+                  } else if (event.getKeyCode() == KeyEvent.KEYCODE_MENU && itemList.hasFocus()
+                          && itemList.getSelectedItemPosition() >= 0) {
+                      if (event.getAction() == KeyEvent.ACTION_UP) toggleFavorite(itemList.getSelectedItemPosition());
+                      return true;
                   }
                   return super.dispatchKeyEvent(event);
               }
 
               @Override
               public void onBackPressed() {
-                  if (playerView.getVisibility() == View.VISIBLE) {
-                      player.stop();
-                      player.clearMediaItems();
-                      playerView.setVisibility(View.GONE);
+                  if (screen.getVisibility() == View.VISIBLE) {
+                      if (screen.back()) return;
+                      screen.close();
                       main.setVisibility(View.VISIBLE);
                       if (tab == LIVE) itemList.setSelection(queueIndex);
                       itemList.requestFocus();
@@ -656,7 +1332,11 @@ jobs:
                       Item item = data.get(position);
                       row.setBackgroundColor(position == chosen ? CHOSEN : 0);
                       TextView label = (TextView) row.getChildAt(row.getChildCount() - 1);
-                      label.setText(withIcon && tab == LIVE ? (position + 1) + ".  " + item.name : item.name);
+                      String shownName = withIcon && tab == LIVE ? (position + 1) + ".  " + item.name : item.name;
+                      if (withIcon && openSeries == null && tab != SETTINGS
+                              && prefs.getStringSet(favoriteName(tab), new HashSet<>()).contains(favoriteKey(item)))
+                          shownName = "\u2605 " + shownName;
+                      label.setText(shownName);
                       if (withIcon) {
                           ImageView image = (ImageView) row.getChildAt(0);
                           image.setVisibility(item.icon.startsWith("http") ? View.VISIBLE : View.GONE);
@@ -717,13 +1397,13 @@ jobs:
 
               private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
 
-              @Override protected void onStop() { super.onStop(); player.pause(); }
+              @Override protected void onStop() { super.onStop(); screen.pause(); }
 
               @Override
               protected void onDestroy() {
                   network.shutdownNow();
                   images.shutdownNow();
-                  player.release();
+                  screen.release();
                   super.onDestroy();
               }
           }
@@ -733,3 +1413,4 @@ jobs:
         with:
           name: IPTV-Player-APK
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
