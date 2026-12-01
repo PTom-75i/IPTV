@@ -1,0 +1,312 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project files
+        run: |
+          cat > settings.gradle <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "IPTVPlayer"
+          include ':app'
+          EOF_FILE
+          cat > build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.iptv'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.iptv"
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+          }
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
+              implementation 'androidx.media3:media3-ui:1.4.1'
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <application
+                  android:label="IPTV Player"
+                  android:icon="@drawable/banner"
+                  android:banner="@drawable/banner"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="landscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/banner.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="320dp" android:height="180dp"
+              android:viewportWidth="320" android:viewportHeight="180">
+              <path android:fillColor="#1565C0" android:pathData="M0,0h320v180h-320z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M125,50L215,90L125,130Z" />
+          </vector>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/iptv
+          cat > app/src/main/java/com/example/iptv/MainActivity.java <<'EOF_FILE'
+          package com.example.iptv;
+
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.Player;
+          import androidx.media3.datasource.DefaultDataSource;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.ui.PlayerView;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.List;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class MainActivity extends Activity {
+              private static class Item {
+                  final String name, id, category;
+                  Item(String name, String id, String category) {
+                      this.name = name; this.id = id; this.category = category;
+                  }
+                  @Override public String toString() { return name; }
+              }
+
+              private final List<Item> channels = new ArrayList<>();
+              private ArrayAdapter<Item> categoryAdapter, channelAdapter;
+              private ListView channelList;
+              private LinearLayout login, browser;
+              private EditText serverBox, userBox, passBox;
+              private Button loginButton;
+              private PlayerView playerView;
+              private ExoPlayer player;
+              private SharedPreferences prefs;
+              private String server, user, pass;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  prefs = getPreferences(MODE_PRIVATE);
+                  FrameLayout root = new FrameLayout(this);
+
+                  login = new LinearLayout(this);
+                  login.setOrientation(LinearLayout.VERTICAL);
+                  login.setPadding(80, 40, 80, 40);
+                  serverBox = field("Server URL (http://example.com:8080)", "server", InputType.TYPE_TEXT_VARIATION_URI);
+                  userBox = field("Username", "user", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                  passBox = field("Password", "pass", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  loginButton = new Button(this);
+                  loginButton.setText("Login");
+                  loginButton.setOnClickListener(v -> connect());
+                  login.addView(loginButton);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(login);
+                  root.addView(scroll);
+
+                  browser = new LinearLayout(this);
+                  browser.setPadding(40, 30, 40, 30);
+                  ListView categoryList = new ListView(this);
+                  channelList = new ListView(this);
+                  categoryAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+                  channelAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+                  categoryList.setAdapter(categoryAdapter);
+                  channelList.setAdapter(channelAdapter);
+                  categoryList.setOnItemClickListener((p, v, pos, id) -> showCategory(categoryAdapter.getItem(pos).id));
+                  channelList.setOnItemClickListener((p, v, pos, id) -> play(channelAdapter.getItem(pos).id));
+                  browser.addView(categoryList, new LinearLayout.LayoutParams(0, -1, 1));
+                  browser.addView(channelList, new LinearLayout.LayoutParams(0, -1, 2));
+                  browser.setVisibility(View.GONE);
+                  root.addView(browser);
+
+                  DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                          .setAllowCrossProtocolRedirects(true);
+                  player = new ExoPlayer.Builder(this)
+                          .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(this, http)))
+                          .build();
+                  player.addListener(new Player.Listener() {
+                      @Override public void onPlayerError(PlaybackException error) {
+                          toast("This channel is not playing");
+                      }
+                  });
+                  playerView = new PlayerView(this);
+                  playerView.setPlayer(player);
+                  playerView.setUseController(false);
+                  playerView.setBackgroundColor(0xFF000000);
+                  playerView.setVisibility(View.GONE);
+                  root.addView(playerView);
+                  setContentView(root);
+
+                  if (serverBox.length() > 0 && userBox.length() > 0) connect();
+              }
+
+              private EditText field(String hint, String key, int type) {
+                  EditText e = new EditText(this);
+                  e.setHint(hint);
+                  e.setSingleLine(true);
+                  e.setInputType(InputType.TYPE_CLASS_TEXT | type);
+                  e.setText(prefs.getString(key, ""));
+                  login.addView(e);
+                  return e;
+              }
+
+              private void connect() {
+                  server = serverBox.getText().toString().trim();
+                  user = userBox.getText().toString().trim();
+                  pass = passBox.getText().toString().trim();
+                  if (server.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+                      toast("Fill in all three fields");
+                      return;
+                  }
+                  if (!server.contains("://")) server = "http://" + server;
+                  while (server.endsWith("/")) server = server.substring(0, server.length() - 1);
+                  loginButton.setEnabled(false);
+                  toast("Loading...");
+
+                  String api = server + "/player_api.php?username=" + Uri.encode(user)
+                          + "&password=" + Uri.encode(pass);
+                  new Thread(() -> {
+                      try {
+                          JSONObject info = new JSONObject(get(api)).getJSONObject("user_info");
+                          if (info.optInt("auth", 0) != 1) throw new Exception("auth");
+                          JSONArray cats = new JSONArray(get(api + "&action=get_live_categories"));
+                          JSONArray streams = new JSONArray(get(api + "&action=get_live_streams"));
+                          List<Item> foundCats = new ArrayList<>();
+                          foundCats.add(new Item("All channels", "", ""));
+                          for (int i = 0; i < cats.length(); i++) {
+                              JSONObject o = cats.getJSONObject(i);
+                              foundCats.add(new Item(o.optString("category_name"), o.optString("category_id"), ""));
+                          }
+                          List<Item> found = new ArrayList<>();
+                          for (int i = 0; i < streams.length(); i++) {
+                              JSONObject o = streams.getJSONObject(i);
+                              found.add(new Item(o.optString("name"), o.optString("stream_id"), o.optString("category_id")));
+                          }
+                          runOnUiThread(() -> {
+                              prefs.edit().putString("server", server).putString("user", user)
+                                      .putString("pass", pass).apply();
+                              channels.clear();
+                              channels.addAll(found);
+                              categoryAdapter.clear();
+                              categoryAdapter.addAll(foundCats);
+                              showCategory("");
+                              ((View) login.getParent()).setVisibility(View.GONE);
+                              browser.setVisibility(View.VISIBLE);
+                              browser.requestFocus();
+                              loginButton.setEnabled(true);
+                          });
+                      } catch (Exception e) {
+                          runOnUiThread(() -> {
+                              loginButton.setEnabled(true);
+                              toast("Login failed. Check server, username and password");
+                          });
+                      }
+                  }).start();
+              }
+
+              private String get(String address) throws Exception {
+                  HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(60000);
+                  try (InputStream in = c.getInputStream()) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buffer = new byte[8192];
+                      int n;
+                      while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                      return out.toString("UTF-8");
+                  } finally {
+                      c.disconnect();
+                  }
+              }
+
+              private void showCategory(String id) {
+                  List<Item> shown = new ArrayList<>();
+                  for (Item c : channels) if (id.isEmpty() || id.equals(c.category)) shown.add(c);
+                  channelAdapter.clear();
+                  channelAdapter.addAll(shown);
+                  channelList.setSelection(0);
+              }
+
+              private void play(String id) {
+                  playerView.setVisibility(View.VISIBLE);
+                  browser.setVisibility(View.INVISIBLE);
+                  player.setMediaItem(MediaItem.fromUri(server + "/live/" + Uri.encode(user) + "/"
+                          + Uri.encode(pass) + "/" + id + ".ts"));
+                  player.prepare();
+                  player.play();
+              }
+
+              @Override
+              public boolean onKeyDown(int key, KeyEvent event) {
+                  if (key == KeyEvent.KEYCODE_BACK && playerView.getVisibility() == View.VISIBLE) {
+                      player.stop();
+                      playerView.setVisibility(View.GONE);
+                      browser.setVisibility(View.VISIBLE);
+                      channelList.requestFocus();
+                      return true;
+                  }
+                  return super.onKeyDown(key, event);
+              }
+
+              private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
+
+              @Override protected void onStop() { super.onStop(); player.pause(); }
+
+              @Override protected void onDestroy() { player.release(); super.onDestroy(); }
+          }
+          EOF_FILE
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IPTV-Player-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
