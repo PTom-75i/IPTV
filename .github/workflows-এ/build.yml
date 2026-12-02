@@ -57,6 +57,11 @@ jobs:
           dependencies {
               implementation 'androidx.media3:media3-exoplayer:1.4.1'
               implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-dash:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-rtsp:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-smoothstreaming:1.4.1'
+              implementation 'androidx.media3:media3-datasource-okhttp:1.4.1'
+              implementation 'com.squareup.okhttp3:okhttp:4.12.0'
               implementation 'androidx.media3:media3-ui:1.4.1'
           }
           EOF_FILE
@@ -71,6 +76,7 @@ jobs:
                   android:label="IPTV Player"
                   android:icon="@drawable/logo"
                   android:banner="@drawable/banner"
+                  android:hardwareAccelerated="true"
                   android:usesCleartextTraffic="true"
                   android:theme="@style/AppTheme">
                   <activity
@@ -147,7 +153,7 @@ jobs:
 
           public class MainActivity extends Activity {
               private static final int LIVE = 0, MOVIE = 1, SERIES = 2, SETTINGS = 3;
-              private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, ACCENT = 0xFF40A9FF, CHOSEN = 0xFF3A3A3A;
+              private static final int BG = 0xFF0B0E14, PANEL = 0xFF131822, ACCENT = 0xFF38BDF8, CHOSEN = 0xFF232C3D;
 
               private static class Item {
                   String name = "", id = "", category = "", icon = "", ext = "", url = "";
@@ -164,7 +170,7 @@ jobs:
 
               private final Section[] sections = { new Section(), new Section(), new Section() };
               private final ExecutorService network = Executors.newFixedThreadPool(2);
-              private final ExecutorService images = Executors.newFixedThreadPool(2);
+              private final ExecutorService images = Executors.newFixedThreadPool(4);
               private LruCache<String, Bitmap> cache;
 
               private final Button[] tabs = new Button[4];
@@ -201,6 +207,7 @@ jobs:
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   prefs = getPreferences(MODE_PRIVATE);
                   bufferProfile = Math.max(0, Math.min(2, prefs.getInt("buffer", 1)));
+                  liveFormat = Math.max(0, Math.min(2, prefs.getInt("live_format", 0)));
                   server = prefs.getString("server", "");
                   user = prefs.getString("user", "");
                   pass = prefs.getString("pass", "");
@@ -320,10 +327,13 @@ jobs:
                       buffer.setText("Playback buffer: " + BUFFER_NAMES[bufferProfile]);
                   });
                   form.addView(buffer);
-                  TextView bufferHelp = text(13);
-                  bufferHelp.setTextColor(0xFF8A94A6);
-                  bufferHelp.setText("Choose Stable if channels stop to buffer. It waits a little longer before playing.");
-                  form.addView(bufferHelp);
+                  Button formatBtn = button("Live stream format: " + FORMAT_NAMES[liveFormat]);
+                  formatBtn.setOnClickListener(v -> {
+                      liveFormat = (liveFormat + 1) % 3;
+                      prefs.edit().putInt("live_format", liveFormat).apply();
+                      formatBtn.setText("Live stream format: " + FORMAT_NAMES[liveFormat]);
+                  });
+                  form.addView(formatBtn);
                   Button logout = button("Logout");
                   logout.setOnClickListener(v -> logout());
                   form.addView(logout);
@@ -376,8 +386,9 @@ jobs:
               // ---------- startup screen ----------
 
               private FrameLayout root;
-              private int bufferProfile;
-              private static final String[] BUFFER_NAMES = { "Fast start", "Balanced", "Stable (weak internet)" };
+              private int bufferProfile, liveFormat;
+              private static final String[] BUFFER_NAMES = { "Fast", "Balanced", "Large (4K / Unstable)" };
+              private static final String[] FORMAT_NAMES = { "Auto (.ts -> .m3u8)", "HLS (.m3u8)", "MPEG-TS (.ts)" };
               private View splash;
               private boolean leaving;
               private long splashUntil;
@@ -418,10 +429,10 @@ jobs:
                   intro.addView(busy, p);
 
                   splash = intro;
-                  splashUntil = SystemClock.uptimeMillis() + 1300;
+                  splashUntil = SystemClock.uptimeMillis() + 900;
                   root.addView(intro);
                   // never wait more than a few seconds, even on a slow network
-                  root.postDelayed(this::finishSplash, hasSource() ? 4500 : 1300);
+                  root.postDelayed(this::finishSplash, hasSource() ? 3500 : 900);
               }
 
               // Called when the first list has loaded, fades the start screen out.
@@ -462,9 +473,9 @@ jobs:
 
               private Drawable cardBg() {
                   GradientDrawable g = new GradientDrawable();
-                  g.setColor(0xFF222228);
-                  g.setCornerRadius(dp(8));
-                  g.setStroke(Math.max(1, dp(1)), 0xFF33333D);
+                  g.setColor(0xFF161B26);
+                  g.setCornerRadius(dp(10));
+                  g.setStroke(Math.max(1, dp(1)), 0xFF252E40);
                   return g;
               }
 
@@ -655,8 +666,9 @@ jobs:
                                   } else if (item != null && !line.isEmpty() && !line.startsWith("#")) {
                                       item.url = line;
                                       int kind = line.contains("/movie/") ? MOVIE : line.contains("/series/") ? SERIES : LIVE;
+                                      if (item.category.isEmpty()) item.category = "General";
                                       items.get(kind).add(item);
-                                      if (!item.category.isEmpty()) groups.get(kind).add(item.category);
+                                      groups.get(kind).add(item.category);
                                       item = null;
                                   }
                               }
@@ -769,7 +781,7 @@ jobs:
                       c.setInstanceFollowRedirects(false);
                       c.setConnectTimeout(12000);
                       c.setReadTimeout(30000);
-                      c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                      c.setRequestProperty("User-Agent", "VLC/3.0.20 LibVLC/3.0.20");
                       int code = c.getResponseCode();
                       if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
                               || code == 303 || code == 307 || code == 308) {
@@ -1018,10 +1030,15 @@ jobs:
                   String fallbackUrl = null;
                   if (url.isEmpty()) {
                       String folder = tab == LIVE ? "live" : tab == MOVIE ? "movie" : "series";
-                      String ext = tab == LIVE ? "ts" : item.ext.isEmpty() ? "mp4" : item.ext;
                       String base = server + "/" + folder + "/" + Uri.encode(user) + "/" + Uri.encode(pass) + "/" + item.id;
-                      url = base + "." + ext;
-                      if (tab == LIVE) fallbackUrl = base + ".m3u8";
+                      if (tab == LIVE) {
+                          boolean hlsFirst = liveFormat == 1;
+                          url = base + (hlsFirst ? ".m3u8" : ".ts");
+                          fallbackUrl = base + (hlsFirst ? ".ts" : ".m3u8");
+                      } else {
+                          String ext = item.ext.isEmpty() ? "mp4" : item.ext;
+                          url = base + "." + ext;
+                      }
                   }
                   long resume = tab == LIVE ? 0 : prefs.getLong(positionKey(item), 0);
                   String name = tab == LIVE ? (queueIndex + 1) + "  " + item.name : item.name;
@@ -1258,7 +1275,10 @@ jobs:
 
           import android.app.Activity;
           import android.app.AlertDialog;
+          import android.content.ActivityNotFoundException;
           import android.content.Context;
+          import android.content.Intent;
+          import android.graphics.drawable.GradientDrawable;
           import android.media.AudioManager;
           import android.net.Uri;
           import android.os.Handler;
@@ -1278,8 +1298,9 @@ jobs:
           import androidx.media3.common.TrackSelectionOverride;
           import androidx.media3.common.Tracks;
           import androidx.media3.datasource.DefaultDataSource;
-          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.datasource.okhttp.OkHttpDataSource;
           import androidx.media3.exoplayer.DecoderCounters;
+          import androidx.media3.exoplayer.upstream.DefaultAllocator;
           import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
           import androidx.media3.exoplayer.DefaultLoadControl;
           import androidx.media3.exoplayer.DefaultRenderersFactory;
@@ -1290,9 +1311,22 @@ jobs:
           import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
           import androidx.media3.ui.AspectRatioFrameLayout;
           import androidx.media3.ui.PlayerView;
+          import java.net.Inet4Address;
+          import java.net.InetAddress;
+          import java.net.UnknownHostException;
           import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.HashMap;
           import java.util.List;
           import java.util.Locale;
+          import java.util.Map;
+          import java.util.concurrent.TimeUnit;
+          import okhttp3.ConnectionPool;
+          import okhttp3.Cookie;
+          import okhttp3.CookieJar;
+          import okhttp3.Dns;
+          import okhttp3.HttpUrl;
+          import okhttp3.OkHttpClient;
 
           /** Full screen player with VLC-like controls. */
           class PlayerScreen extends FrameLayout {
@@ -1304,8 +1338,10 @@ jobs:
               private final Activity activity;
               private final Host host;
               private ExoPlayer player;
-              private int profile, capStep, rebuffers;
-              private long bufferingSince, rebufferWindow;
+              private int profile, capStep;
+              private long bufferingSince;
+              private OkHttpClient httpClient;
+              private final TextView liveBadge;
               private int lastState;
               private final PlayerView video;
               private final LinearLayout top, bottom;
@@ -1319,7 +1355,7 @@ jobs:
               private final TextView info;
               private final ProgressBar spinner;
               private int retries, sleepStep;
-              private String digits = "", fallbackUrl;
+              private String digits = "", currentUrl = "", fallbackUrl;
               private final Runnable sleepNow = this::sleepExpired;
               private final Runnable zap = this::zapNow;
               private Runnable reconnect;
@@ -1360,8 +1396,19 @@ jobs:
                   addView(spinner, new LayoutParams(dp(56), dp(56), Gravity.CENTER));
 
                   title = label(18);
+                  liveBadge = label(11);
+                  liveBadge.setText("LIVE");
+                  liveBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+                  GradientDrawable badgeBg = new GradientDrawable();
+                  badgeBg.setColor(0xFFE53935);
+                  badgeBg.setCornerRadius(dp(4));
+                  liveBadge.setBackground(badgeBg);
+                  LinearLayout topRow = new LinearLayout(activity);
+                  topRow.setGravity(Gravity.CENTER_VERTICAL);
+                  topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                  topRow.addView(liveBadge);
                   top = bar();
-                  top.addView(title);
+                  top.addView(topRow);
                   addView(top, new LayoutParams(-1, -2, Gravity.TOP));
 
                   hint = label(22);
@@ -1431,6 +1478,7 @@ jobs:
                       showHint(infoOn ? "Stream info on" : "Stream info off");
                       updateInfo();
                   });
+                  button(more, "External", this::openExternal);
                   lockButton = button(more, "Lock", () -> {
                       locked = true;
                       hideControls();
@@ -1441,38 +1489,66 @@ jobs:
                   hideControls();
               }
 
-              // 0 = fast start, 1 = balanced, 2 = stable (for weak internet)
+              // 0 = fast, 1 = balanced, 2 = large (4K / unstable)
               private void buildPlayer() {
                   int[][] buffers = {
-                          { 5000, 20000, 500, 1000 },
-                          { 15000, 50000, 1000, 2500 },
-                          { 30000, 90000, 2500, 5000 } };
-                  int[] retriesFor = { 3, 6, 10 };
+                          { 12000, 35000, 1000, 2000 },
+                          { 22000, 60000, 1500, 3000 },
+                          { 35000, 90000, 2500, 5000 } };
+                  int[] retriesFor = { 4, 6, 10 };
                   int[] readTimeout = { 15000, 20000, 30000 };
                   int[] b = buffers[profile];
 
-                  DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                          .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                          .setConnectTimeoutMs(15000)
-                          .setReadTimeoutMs(readTimeout[profile])
-                          .setAllowCrossProtocolRedirects(true)
-                          .setKeepPostFor302Redirects(true);
+                  Dns ipv4FirstDns = hostname -> {
+                      List<InetAddress> all = Dns.SYSTEM.lookup(hostname);
+                      List<InetAddress> sorted = new ArrayList<>(all.size());
+                      for (InetAddress a : all) if (a instanceof Inet4Address) sorted.add(a);
+                      for (InetAddress a : all) if (!(a instanceof Inet4Address)) sorted.add(a);
+                      return sorted;
+                  };
+                  CookieJar memoryCookies = new CookieJar() {
+                      private final Map<String, List<Cookie>> store = new HashMap<>();
+                      @Override public synchronized void saveFromResponse(HttpUrl url, List<Cookie> cookies) {
+                          store.put(url.host(), new ArrayList<>(cookies));
+                      }
+                      @Override public synchronized List<Cookie> loadForRequest(HttpUrl url) {
+                          List<Cookie> list = store.get(url.host());
+                          return list != null ? list : Collections.emptyList();
+                      }
+                  };
+                  httpClient = new OkHttpClient.Builder()
+                          .dns(ipv4FirstDns)
+                          .cookieJar(memoryCookies)
+                          .connectTimeout(12, TimeUnit.SECONDS)
+                          .readTimeout(readTimeout[profile], TimeUnit.MILLISECONDS)
+                          .followRedirects(true)
+                          .followSslRedirects(true)
+                          .retryOnConnectionFailure(true)
+                          .connectionPool(new ConnectionPool(10, 5, TimeUnit.MINUTES))
+                          .build();
+                  OkHttpDataSource.Factory http = new OkHttpDataSource.Factory(httpClient)
+                          .setUserAgent("VLC/3.0.20 LibVLC/3.0.20");
                   DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
                           .setConstantBitrateSeekingEnabled(true)
+                          .setTsExtractorTimestampSearchBytes(600 * 1024)
                           .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
                                   | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS);
-                  // the stable profile limits memory by size, so low-RAM boxes do not run out
                   DefaultLoadControl.Builder load = new DefaultLoadControl.Builder()
+                          .setAllocator(new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
                           .setBufferDurationsMs(b[0], b[1], b[2], b[3])
-                          .setPrioritizeTimeOverSizeThresholds(profile != 2);
-                  if (profile == 2) load.setTargetBufferBytes(48 * 1024 * 1024);
+                          .setBackBuffer(10000, true)
+                          .setPrioritizeTimeOverSizeThresholds(true);
                   DefaultRenderersFactory renderers = new DefaultRenderersFactory(activity)
-                          .setEnableDecoderFallback(true);
-                  // skip tracks this device cannot decode instead of failing on them
+                          .setEnableDecoderFallback(true)
+                          .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
                   DefaultTrackSelector trackSelector = new DefaultTrackSelector(activity);
                   trackSelector.setParameters(trackSelector.buildUponParameters()
                           .setTunnelingEnabled(false)
-                          .setExceedRendererCapabilitiesIfNecessary(false)
+                          .setExceedRendererCapabilitiesIfNecessary(true)
+                          .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                          .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                          .setAllowAudioMixedSampleRateAdaptiveness(true)
+                          .setAllowVideoNonSeamlessAdaptiveness(true)
                           .build());
                   player = new ExoPlayer.Builder(activity, renderers)
                           .setTrackSelector(trackSelector)
@@ -1491,17 +1567,10 @@ jobs:
                       }
 
                       @Override public void onPlaybackStateChanged(int state) {
-                          long now = System.currentTimeMillis();
                           spinner.setVisibility(state == Player.STATE_BUFFERING ? VISIBLE : GONE);
-                          if (state == Player.STATE_BUFFERING) {
-                              if (bufferingSince == 0) bufferingSince = now;
-                              // buffering again after playing means the connection cannot keep up
-                              if (lastState == Player.STATE_READY) weakConnection(now);
-                          } else {
-                              bufferingSince = 0;
-                          }
+                          bufferingSince = state == Player.STATE_BUFFERING
+                                  ? (bufferingSince == 0 ? System.currentTimeMillis() : bufferingSince) : 0;
                           if (state == Player.STATE_READY) retries = 0;
-                          lastState = state;
                       }
 
                       @Override public void onTracksChanged(Tracks tracks) {
@@ -1513,11 +1582,12 @@ jobs:
               private MediaItem item(String url) {
                   MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(url));
                   if (live) {
-                      // never change speed to catch up, it is audible on weak devices
-                      MediaItem.LiveConfiguration.Builder c = new MediaItem.LiveConfiguration.Builder()
-                              .setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f);
-                      if (profile == 2) c.setTargetOffsetMs(12000);
-                      builder.setLiveConfiguration(c.build());
+                      long[] offsets = { 4000, 6000, 12000 };
+                      builder.setLiveConfiguration(new MediaItem.LiveConfiguration.Builder()
+                              .setTargetOffsetMs(offsets[profile])
+                              .setMinPlaybackSpeed(1f)
+                              .setMaxPlaybackSpeed(1f)
+                              .build());
                   }
                   return builder.build();
               }
@@ -1535,22 +1605,22 @@ jobs:
                       restart();
                       return;
                   }
-                  // this device cannot decode this picture size, so ask for a smaller one
                   if (code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
                           || code == PlaybackException.ERROR_CODE_DECODING_FAILED
                           || code == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
                           || code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
                       if (capStep < 3) {
-                          lowerQuality("This device cannot play that quality");
+                          lowerQuality("Decoder fallback");
                           restart();
                       } else {
-                          showHint("This format is not supported on this device");
+                          showHint("Format unsupported - try External player");
                       }
                       return;
                   }
                   if (fallbackUrl != null) {
                       String nextUrl = fallbackUrl;
                       fallbackUrl = null;
+                      currentUrl = nextUrl;
                       retries = 0;
                       player.setMediaItem(item(nextUrl));
                       player.prepare();
@@ -1562,22 +1632,21 @@ jobs:
                       showHint("Reconnecting (" + retries + "/5)...");
                       if (reconnect != null) handler.removeCallbacks(reconnect);
                       reconnect = this::restart;
-                      handler.postDelayed(reconnect, 1200L * retries);
+                      handler.postDelayed(reconnect, 1000L * retries);
                   } else {
-                      showHint("This stream is not playing");
+                      showHint("Stream unavailable - try External player");
                   }
               }
 
-              // Three stalls within a minute lowers the picture size, which needs less data.
-              private void weakConnection(long now) {
-                  if (now - rebufferWindow > 60000) {
-                      rebufferWindow = now;
-                      rebuffers = 0;
-                  }
-                  rebuffers++;
-                  if (rebuffers >= 3 && capStep < 3) {
-                      rebuffers = 0;
-                      lowerQuality("Weak connection");
+              private void openExternal() {
+                  if (currentUrl.isEmpty()) return;
+                  player.pause();
+                  Intent i = new Intent(Intent.ACTION_VIEW);
+                  i.setDataAndType(Uri.parse(currentUrl), "video/*");
+                  try {
+                      activity.startActivity(Intent.createChooser(i, "Open with player"));
+                  } catch (ActivityNotFoundException e) {
+                      showHint("No external player installed");
                   }
               }
 
@@ -1653,21 +1722,21 @@ jobs:
                   if (reconnect != null) handler.removeCallbacks(reconnect);
                   handler.removeCallbacks(zap);
                   digits = "";
+                  currentUrl = url;
                   fallbackUrl = fallback;
                   live = isLive;
                   retries = 0;
                   title.setText(name);
+                  liveBadge.setVisibility(live ? VISIBLE : GONE);
                   if (live) showHint(name);
                   else if (startMs > 0) showHint("Resuming from " + clock(startMs));
-                  // live TV has no timeline, seeking, pause, subtitle or speed buttons
                   timelineRow.setVisibility(live ? GONE : VISIBLE);
                   for (View v : vodOnly) v.setVisibility(live ? GONE : VISIBLE);
                   player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                           .clearOverrides().clearVideoSizeConstraints().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
                   player.setPlaybackSpeed(1f);
                   speed = 2;
-                          capStep = 0;
-                  rebuffers = 0;
+                  capStep = 0;
                   bufferingSince = 0;
                   if (startMs > 0) player.setMediaItem(item(url), startMs);
                   else player.setMediaItem(item(url));
@@ -1813,7 +1882,7 @@ jobs:
               private void update() {
                   updateInfo();
                   // a live stream that has been buffering for too long is reconnected
-                  if (live && bufferingSince != 0 && System.currentTimeMillis() - bufferingSince > 15000) {
+                  if (live && bufferingSince != 0 && System.currentTimeMillis() - bufferingSince > 25000) {
                       bufferingSince = System.currentTimeMillis();
                       showHint("Slow connection, reconnecting...");
                       restart();
@@ -2097,7 +2166,7 @@ jobs:
           cat > app/src/main/res/values/colors.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <color name="bg">#0F0F0F</color>
+              <color name="bg">#0B0E14</color>
           </resources>
           EOF_FILE
           mkdir -p app/src/main/res/values
