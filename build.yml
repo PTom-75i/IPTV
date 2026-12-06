@@ -1648,7 +1648,6 @@ jobs:
                   info.setBackgroundColor(0x99000000);
                   info.setPadding(dp(10), dp(4), dp(10), dp(4));
                   info.setVisibility(GONE);
-                  infoButton.setText(infoOn ? "Res/FPS: ON" : "Res/FPS: OFF");
                   LayoutParams corner = new LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
                   corner.setMargins(0, dp(24), dp(32), 0);
                   addView(info, corner);
