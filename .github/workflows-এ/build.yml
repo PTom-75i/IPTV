@@ -35,14 +35,14 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 15
-                  versionName "4.0"
+                  versionCode 17
+                  versionName "4.2"
                   resourceConfigurations += ['en']
               }
               buildTypes {
                   release {
-                      minifyEnabled true
-                      shrinkResources true
+                      minifyEnabled false
+                      shrinkResources false
                       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
                       signingConfig signingConfigs.debug
                   }
@@ -378,6 +378,9 @@ jobs:
                       formatBtn.setText("Live stream format: " + FORMAT_NAMES[liveFormat]);
                   });
                   form.addView(formatBtn);
+                  Button hideBtn = button("Hide categories");
+                  hideBtn.setOnClickListener(v -> chooseHideTab());
+                  form.addView(hideBtn);
                   Button hiddenBtn = button("Hidden categories (restore)");
                   hiddenBtn.setOnClickListener(v -> manageHidden());
                   form.addView(hiddenBtn);
@@ -985,6 +988,7 @@ jobs:
                   itemList.setVisibility(View.GONE);
                   categoryGrid.setVisibility(View.VISIBLE);
                   tiles.show(visible, counts);
+                  status.setText("Hold a category (or press Menu) to hide it");
                   int selected = s.category < s.categories.size() ? visible.indexOf(s.categories.get(s.category)) : 0;
                   categoryGrid.setSelection(Math.max(0, selected));
               }
@@ -1017,6 +1021,54 @@ jobs:
                   prefs.edit().putStringSet(hideKey(tab), set).apply();
                   toast("Hidden: " + c.name + ". Restore it in Settings");
                   showCategories();
+              }
+
+              // Settings: pick a tab, then tick the categories to hide.
+              private void chooseHideTab() {
+                  new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                          .setTitle("Hide categories in")
+                          .setItems(new String[] { "TV", "Movies", "Series" }, (dialog, which) -> hideDialog(which))
+                          .show();
+              }
+
+              private void hideDialog(int t) {
+                  Section s = sections[t];
+                  if (s.items == null || s.categories == null) {
+                      toast("Open the " + TAB_NAMES[t] + " tab first, so its categories load");
+                      return;
+                  }
+                  List<Item> list = new ArrayList<>();
+                  for (int i = 3; i < s.categories.size(); i++) list.add(s.categories.get(i));
+                  if (list.isEmpty()) {
+                      toast("No categories to hide");
+                      return;
+                  }
+                  Set<String> hidden = hiddenIds(t);
+                  String[] names = new String[list.size()];
+                  boolean[] checked = new boolean[list.size()];
+                  for (int i = 0; i < names.length; i++) {
+                      names[i] = list.get(i).name;
+                      checked[i] = hidden.contains(list.get(i).id);
+                  }
+                  new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                          .setTitle("Tick to hide (" + TAB_NAMES[t] + ")")
+                          .setMultiChoiceItems(names, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
+                          .setPositiveButton("Apply", (dialog, which) -> {
+                              Set<String> ids = new HashSet<>();
+                              for (Item c : list) ids.add(c.id);
+                              Set<String> set = new HashSet<>();
+                              // keep entries for categories that are not in this list
+                              for (String entry : prefs.getStringSet(hideKey(t), new HashSet<>())) {
+                                  int k = entry.indexOf(SEP);
+                                  if (!ids.contains(k >= 0 ? entry.substring(0, k) : entry)) set.add(entry);
+                              }
+                              for (int i = 0; i < checked.length; i++)
+                                  if (checked[i]) set.add(list.get(i).id + SEP + list.get(i).name);
+                              prefs.edit().putStringSet(hideKey(t), set).apply();
+                              toast("Done");
+                          })
+                          .setNegativeButton("Cancel", null)
+                          .show();
               }
 
               // Settings: tick the categories that should be shown again.
