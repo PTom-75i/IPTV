@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 10
-                  versionName "3.5"
+                  versionCode 11
+                  versionName "3.5.1"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -203,6 +203,7 @@ jobs:
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  if (showCrashScreen()) return;
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   prefs = getPreferences(MODE_PRIVATE);
                   migrateOldLogin();
@@ -1282,6 +1283,7 @@ jobs:
 
               @Override
               public boolean dispatchKeyEvent(KeyEvent event) {
+                  if (screen == null) return super.dispatchKeyEvent(event);
                   if (splash != null) return true;
                   if (screen.getVisibility() == View.VISIBLE) {
                       if (screen.key(event)) return true;
@@ -1320,6 +1322,10 @@ jobs:
 
               @Override
               public void onBackPressed() {
+              if (screen == null) {
+                  super.onBackPressed();
+                  return;
+              }
                   if (screen.getVisibility() == View.VISIBLE) {
                       if (screen.back()) return;
                       screen.close();
@@ -1515,15 +1521,59 @@ jobs:
                   return new String(downloadBytes(address, limit), "UTF-8");
               }
 
+              // If the app crashed last time, the error is shown on screen first so it can be copied or photographed.
+              private boolean showCrashScreen() {
+                  SharedPreferences crash = getSharedPreferences("crash", MODE_PRIVATE);
+                  String last = crash.getString("last", "");
+                  Thread.UncaughtExceptionHandler old = Thread.getDefaultUncaughtExceptionHandler();
+                  Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                      try {
+                          java.io.StringWriter w = new java.io.StringWriter();
+                          e.printStackTrace(new java.io.PrintWriter(w));
+                          crash.edit().putString("last", w.toString()).commit();
+                      } catch (Throwable ignored) {
+                          // nothing more can be done
+                      }
+                      if (old != null) old.uncaughtException(t, e);
+                  });
+                  if (last.isEmpty()) return false;
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackgroundColor(0xFF0B0D12);
+                  box.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  TextView head = new TextView(this);
+                  head.setTextColor(0xFFFFFFFF);
+                  head.setTextSize(16);
+                  head.setText("The app crashed last time. Please send a screenshot of the red text below.");
+                  box.addView(head);
+                  Button go = new Button(this);
+                  go.setText("Clear and start the app");
+                  go.setOnClickListener(v -> {
+                      crash.edit().clear().commit();
+                      recreate();
+                  });
+                  box.addView(go);
+                  TextView body = new TextView(this);
+                  body.setTextColor(0xFFFFB4A9);
+                  body.setTextSize(11);
+                  body.setTextIsSelectable(true);
+                  body.setText(last.length() > 3500 ? last.substring(0, 3500) : last);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(body);
+                  box.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(box);
+                  return true;
+              }
+
               private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
 
-              @Override protected void onStop() { super.onStop(); screen.pause(); }
+              @Override protected void onStop() { super.onStop(); if (screen != null) screen.pause(); }
 
               @Override
               protected void onDestroy() {
                   network.shutdownNow();
                   images.shutdownNow();
-                  screen.release();
+                  if (screen != null) screen.release();
                   super.onDestroy();
               }
           }
