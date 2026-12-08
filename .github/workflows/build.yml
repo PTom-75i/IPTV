@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 11
-                  versionName "3.5.1"
+                  versionCode 12
+                  versionName "3.5.2"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -494,7 +494,7 @@ jobs:
               }
 
               private LinearLayout.LayoutParams weighted() {
-                  LinearLayout.LayoutParams p = weighted();
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
                   p.setMargins(dp(3), dp(3), dp(3), dp(3));
                   return p;
               }
