@@ -1,0 +1,399 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project files
+        run: |
+          cat > settings.gradle <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "IPTVPlayer"
+          include ':app'
+          EOF_FILE
+          cat > build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.iptv'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.iptv"
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 9
+                  versionName "3.4"
+                  resourceConfigurations += ['en']
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled true
+                      shrinkResources true
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+                      signingConfig signingConfigs.debug
+                  }
+              }
+              lint { checkReleaseBuilds false }
+          }
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.4.1'
+              implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+              implementation 'androidx.media3:media3-ui:1.4.1'
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <application
+                  android:label="IPTV Player"
+                  android:icon="@drawable/logo"
+                  android:banner="@drawable/banner"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="landscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/iptv
+          cat > app/src/main/java/com/example/iptv/MainActivity.java <<'EOF_FILE'
+          package com.example.iptv;
+
+          import android.animation.ValueAnimator;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ActivityNotFoundException;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.text.Editable;
+          import android.text.InputType;
+          import android.text.TextWatcher;
+          import android.text.TextUtils;
+          import android.util.JsonReader;
+          import android.util.JsonToken;
+          import android.util.LruCache;
+          import android.view.Gravity;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.ViewParent;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import java.io.BufferedReader;
+          import java.io.ByteArrayOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.Collections;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Locale;
+          import java.util.Set;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class MainActivity extends Activity {
+              private static final int LIVE = 0, MOVIE = 1, SERIES = 2, SETTINGS = 3;
+              private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, ACCENT = 0xFF40A9FF, CHOSEN = 0xFF3A3A3A;
+
+              private static class Item {
+                  String name = "", id = "", category = "", icon = "", ext = "", url = "";
+                  List<Item> children;
+                  Item() {}
+                  Item(String name, String id) { this.name = name; this.id = id; }
+              }
+
+              private static class Section {
+                  List<Item> categories, items;
+                  int category;
+                  boolean loading;
+              }
+
+              private final Section[] sections = { new Section(), new Section(), new Section() };
+              private final ExecutorService network = Executors.newFixedThreadPool(2);
+              private final ExecutorService images = Executors.newFixedThreadPool(2);
+              private LruCache<String, Bitmap> cache;
+
+              private final Button[] tabs = new Button[4];
+              private static final String[] TAB_NAMES = { "TV", "Movies", "Series", "Settings" };
+              private LinearLayout main, browse, rail;
+              private ScrollView settings;
+              private GridView categoryGrid;
+              private ListView itemList;
+              private Tiles tiles;
+              private Rows itemRows;
+              private boolean opened;
+              private TextView title, status;
+              // two Xtream slots and two M3U slots, all kept on the device
+              private static final String[] SLOT_NAMES = { "Xtream 1", "Xtream 2", "M3U 1", "M3U 2" };
+              private static final String[] SLOT_IDS = { "x1", "x2", "m1", "m2" };
+              private final EditText[] xServer = new EditText[2], xUser = new EditText[2], xPass = new EditText[2];
+              private final EditText[] mUrl = new EditText[2];
+              private final TextView[] slotTitle = new TextView[4];
+              private ValueAnimator railAnim;
+              private int pendingSlot;
+
+              private static final int PICK_FILE = 1, BACKUP_FILE = 2, RESTORE_FILE = 3;
+              private static final String FAVORITES = "*favorites*";
+              private static final String RECENT = "*recent*";
+
+              private PlayerScreen screen;
+              private View splash;
+              private EditText searchBox;
+              private String m3u = "";
+              private List<Item> queue;
+              private int queueIndex;
+
+              private SharedPreferences prefs;
+              private String server = "", user = "", pass = "";
+              private int tab = LIVE, account = 0, seriesRequest = 0;
+              private Item openSeries, openSeason;
+              private List<Item> seasonList;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  prefs = getPreferences(MODE_PRIVATE);
+                  migrateOldLogin();
+                  server = prefs.getString("server", "");
+                  user = prefs.getString("user", "");
+                  pass = prefs.getString("pass", "");
+                  m3u = prefs.getString("m3u", "");
+                  cache = new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 16)) {
+                      @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
+                  };
+
+                  FrameLayout root = new FrameLayout(this);
+                  root.setBackgroundColor(BG);
+                  main = new LinearLayout(this);
+                  root.addView(main);
+
+                  rail = new LinearLayout(this);
+                  rail.setOrientation(LinearLayout.VERTICAL);
+                  rail.setGravity(Gravity.CENTER_VERTICAL);
+                  rail.setBackgroundColor(PANEL);
+                  int[] icons = { R.drawable.ic_tv, R.drawable.ic_movie, R.drawable.ic_series, R.drawable.ic_settings };
+                  for (int i = 0; i < 4; i++) {
+                      final int index = i;
+                      tabs[i] = button("");
+                      tabs[i].setContentDescription(TAB_NAMES[i]);
+                      tabs[i].setGravity(Gravity.CENTER_VERTICAL);
+                      tabs[i].setSingleLine(true);
+                      tabs[i].setPadding(dp(20), 0, dp(8), 0);
+                      tabs[i].setCompoundDrawablesWithIntrinsicBounds(icons[i], 0, 0, 0);
+                      tabs[i].setCompoundDrawablePadding(dp(14));
+                      // like TV apps: labels show only while the menu has focus
+                      tabs[i].setOnFocusChangeListener((v, focused) -> rail.post(this::sizeMenu));
+                      tabs[i].setOnClickListener(v -> {
+                          searchBox.setText("");
+                          openTab(index);
+                      });
+                      rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(56)));
+                  }
+                  main.addView(rail, new LinearLayout.LayoutParams(dp(64), -1));
+
+                  LinearLayout content = new LinearLayout(this);
+                  content.setOrientation(LinearLayout.VERTICAL);
+                  content.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  main.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+                  title = text(20);
+                  status = text(14);
+                  LinearLayout header = new LinearLayout(this);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                  searchBox = field(header, "Search", "", 0);
+                  searchBox.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                  searchBox.addTextChangedListener(new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) {}
+                      @Override public void onTextChanged(CharSequence t, int a, int b, int c) {}
+                      @Override public void afterTextChanged(Editable t) {
+                          if (tab == SETTINGS) return;
+                          if (t.length() == 0 && !opened) showCategories();
+                          else chooseCategory(sections[tab].category);
+                      }
+                  });
+                  content.addView(header);
+                  content.addView(status);
+
+                  browse = new LinearLayout(this);
+                  // category tiles, four in a row
+                  categoryGrid = new GridView(this);
+                  categoryGrid.setNumColumns(4);
+                  categoryGrid.setHorizontalSpacing(dp(6));
+                  categoryGrid.setVerticalSpacing(dp(6));
+                  categoryGrid.setSelector(ring());
+                  categoryGrid.setDrawSelectorOnTop(true);
+                  tiles = new Tiles();
+                  categoryGrid.setAdapter(tiles);
+                  categoryGrid.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  categoryGrid.setOnItemClickListener((p, v, pos, id) -> {
+                      if (tab == SETTINGS || pos >= tiles.data.size()) return;
+                      // hidden categories are not in the grid, so map the tile back to the real position
+                      int real = sections[tab].categories.indexOf(tiles.data.get(pos));
+                      opened = true;
+                      chooseCategory(Math.max(0, real));
+                      itemList.requestFocus();
+                  });
+                  categoryGrid.setOnItemLongClickListener((p, v, pos, id) -> {
+                      hideCategory(pos);
+                      return true;
+                  });
+                  browse.addView(categoryGrid, new LinearLayout.LayoutParams(-1, -1));
+
+                  itemList = list();
+                  itemRows = new Rows(true);
+                  itemList.setAdapter(itemRows);
+                  itemList.setOnItemClickListener((p, v, pos, id) -> chooseItem(pos));
+                  itemList.setOnItemLongClickListener((p, v, pos, id) -> {
+                      toggleFavorite(pos);
+                      return true;
+                  });
+                  browse.addView(itemList, new LinearLayout.LayoutParams(-1, -1));
+                  content.addView(browse, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  LinearLayout form = new LinearLayout(this);
+                  form.setOrientation(LinearLayout.VERTICAL);
+                  for (int i = 0; i < 4; i++) {
+                      final int slot = i;
+                      String id = SLOT_IDS[i];
+                      TextView head = text(16);
+                      head.setPadding(dp(4), dp(14), 0, dp(4));
+                      form.addView(head);
+                      slotTitle[i] = head;
+                      LinearLayout buttons = new LinearLayout(this);
+                      if (i < 2) {
+                          xServer[i] = field(form, "Server URL (http://example.com:8080)",
+                                  prefs.getString(id + "_server", ""), InputType.TYPE_TEXT_VARIATION_URI);
+                          xUser[i] = field(form, "Username", prefs.getString(id + "_user", ""),
+                                  InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                          xPass[i] = field(form, "Password", prefs.getString(id + "_pass", ""),
+                                  InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                          Button use = button("Save & Use");
+                          use.setOnClickListener(v -> useXtream(slot));
+                          buttons.addView(use, new LinearLayout.LayoutParams(0, -2, 1));
+                      } else {
+                          mUrl[i - 2] = field(form, "M3U playlist URL", prefs.getString(id + "_url", ""),
+                                  InputType.TYPE_TEXT_VARIATION_URI);
+                          Button use = button("Save & Use");
+                          use.setOnClickListener(v -> useM3uSlot(slot - 2));
+                          buttons.addView(use, new LinearLayout.LayoutParams(0, -2, 1));
+                          Button file = button("Open file");
+                          file.setOnClickListener(v -> pickFile(slot - 2));
+                          buttons.addView(file, new LinearLayout.LayoutParams(0, -2, 1));
+                      }
+                      Button clear = button("Clear");
+                      clear.setOnClickListener(v -> clearSlot(slot));
+                      buttons.addView(clear, new LinearLayout.LayoutParams(0, -2, 1));
+                      form.addView(buttons);
+                  }
+                  TextView toolsHead = text(16);
+                  toolsHead.setText("Backup and tools");
+                  toolsHead.setPadding(dp(4), dp(18), 0, dp(4));
+                  form.addView(toolsHead);
+                  LinearLayout backupRow = new LinearLayout(this);
+                  Button backup = button("Backup to storage");
+                  backup.setOnClickListener(v -> startBackup());
+                  backupRow.addView(backup, new LinearLayout.LayoutParams(0, -2, 1));
+                  Button restore = button("Restore backup");
+                  restore.setOnClickListener(v -> startRestore());
+                  backupRow.addView(restore, new LinearLayout.LayoutParams(0, -2, 1));
+                  form.addView(backupRow);
+                  Button hiddenButton = button("Hidden categories");
+                  hiddenButton.setOnClickListener(v -> manageHidden());
+                  form.addView(hiddenButton);
+                  Button logout = button("Logout (saved accounts are kept)");
+                  logout.setOnClickListener(v -> logout());
+                  form.addView(logout);
+                  updateSlotLabels();
+                  settings = new ScrollView(this);
+                  settings.addView(form);
+                  content.addView(settings, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  screen = new PlayerScreen(this, this::step);
+                  screen.setVisibility(View.GONE);
+                  root.addView(screen);
+
+                  LinearLayout intro = new LinearLayout(this);
+                  intro.setOrientation(LinearLayout.VERTICAL);
+                  intro.setGravity(Gravity.CENTER);
+                  intro.setBackgroundColor(BG);
+                  intro.setClickable(true);
+                  ImageView logo = new ImageView(this);
+                  logo.setImageResource(R.drawable.logo);
+                  intro.addView(logo, new LinearLayout.LayoutParams(dp(140), dp(140)));
+                  TextView name = text(28);
+                  name.setText("IPTV Player");
+                  name.setGravity(Gravity.CENTER);
+                  intro.addView(name);
+                  root.addView(intro);
+                  splash = intro;
+                  logo.setAlpha(0f);
+                  logo.animate().alpha(1f).setDuration(700);
+                  setContentView(root);
+
+                  boolean ready = hasSource();
+                  openTab(ready ? LIVE : SETTINGS);
+                  root.postDelayed(() -> {
+                      root.removeView(splash);
+                      splash = null;
+                      tabs[tab].requestFocus();
+                  }, 1600);
+              }
+
+              private void sizeMenu() {
+                  boolean open = rail.hasFocus();
+                  int to = dp(open ? 170 : 64);
+                  int from = rail.getLayoutParams().width;
+                  if (from == to) return;
+                  for (int i = 0; i < 4; i++) tabs[i].setText(open ? TAB_NAMES[i] : "");
+                  // the menu slides open and closed instead of jumping
+                  if (railAnim != nul
