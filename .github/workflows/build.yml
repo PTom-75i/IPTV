@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 9
-                  versionName "3.4"
+                  versionCode 10
+                  versionName "3.5"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -64,7 +64,8 @@ jobs:
               <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
               <application
                   android:label="IPTV Player"
-                  android:icon="@drawable/logo"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
                   android:banner="@drawable/banner"
                   android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.Material.NoActionBar">
@@ -142,7 +143,8 @@ jobs:
 
           public class MainActivity extends Activity {
               private static final int LIVE = 0, MOVIE = 1, SERIES = 2, SETTINGS = 3;
-              private static final int BG = 0xFF0F0F0F, PANEL = 0xFF1B1B1B, ACCENT = 0xFF40A9FF, CHOSEN = 0xFF3A3A3A;
+              private static final int BG = 0xFF0B0D12, PANEL = 0xFF12151C, ACCENT = 0xFF3DA5FF, CHOSEN = 0xFF1F2A3D;
+              private static final int CARD = 0xFF171B24, CARD2 = 0xFF1C2230, BORDER = 0xFF2A3142, MUTED = 0xFF8A93A6;
 
               private static class Item {
                   String name = "", id = "", category = "", icon = "", ext = "", url = "";
@@ -221,14 +223,23 @@ jobs:
                   rail.setOrientation(LinearLayout.VERTICAL);
                   rail.setGravity(Gravity.CENTER_VERTICAL);
                   rail.setBackgroundColor(PANEL);
+                  rail.setPadding(dp(6), dp(10), dp(6), dp(10));
+                  ImageView brand = new ImageView(this);
+                  brand.setImageResource(R.drawable.logo);
+                  LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(dp(40), dp(40));
+                  brandParams.gravity = Gravity.CENTER_HORIZONTAL;
+                  brandParams.bottomMargin = dp(14);
+                  rail.addView(brand, brandParams);
                   int[] icons = { R.drawable.ic_tv, R.drawable.ic_movie, R.drawable.ic_series, R.drawable.ic_settings };
                   for (int i = 0; i < 4; i++) {
                       final int index = i;
                       tabs[i] = button("");
+                      tabs[i].setBackground(highlight());
+                      tabs[i].setPadding(dp(15), 0, dp(8), 0);
                       tabs[i].setContentDescription(TAB_NAMES[i]);
                       tabs[i].setGravity(Gravity.CENTER_VERTICAL);
                       tabs[i].setSingleLine(true);
-                      tabs[i].setPadding(dp(20), 0, dp(8), 0);
+                      // icon is centred in the 64dp menu
                       tabs[i].setCompoundDrawablesWithIntrinsicBounds(icons[i], 0, 0, 0);
                       tabs[i].setCompoundDrawablePadding(dp(14));
                       // like TV apps: labels show only while the menu has focus
@@ -240,18 +251,24 @@ jobs:
                       rail.addView(tabs[i], new LinearLayout.LayoutParams(-1, dp(56)));
                   }
                   main.addView(rail, new LinearLayout.LayoutParams(dp(64), -1));
+                  View railEdge = new View(this);
+                  railEdge.setBackgroundColor(BORDER);
+                  main.addView(railEdge, new LinearLayout.LayoutParams(dp(1), -1));
 
                   LinearLayout content = new LinearLayout(this);
                   content.setOrientation(LinearLayout.VERTICAL);
-                  content.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  content.setPadding(dp(20), dp(14), dp(20), dp(10));
                   main.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
-                  title = text(20);
+                  title = text(24);
+                  title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                   status = text(14);
+                  status.setTextColor(MUTED);
+                  status.setPadding(dp(2), dp(4), 0, dp(8));
                   LinearLayout header = new LinearLayout(this);
                   header.setGravity(Gravity.CENTER_VERTICAL);
-                  header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                  header.addView(title, weighted());
                   searchBox = field(header, "Search", "", 0);
-                  searchBox.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+                  searchBox.setLayoutParams(weighted());
                   searchBox.addTextChangedListener(new TextWatcher() {
                       @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) {}
                       @Override public void onTextChanged(CharSequence t, int a, int b, int c) {}
@@ -268,8 +285,10 @@ jobs:
                   // category tiles, four in a row
                   categoryGrid = new GridView(this);
                   categoryGrid.setNumColumns(4);
-                  categoryGrid.setHorizontalSpacing(dp(6));
-                  categoryGrid.setVerticalSpacing(dp(6));
+                  categoryGrid.setHorizontalSpacing(dp(10));
+                  categoryGrid.setVerticalSpacing(dp(10));
+                  categoryGrid.setPadding(dp(4), dp(4), dp(4), dp(4));
+                  categoryGrid.setClipToPadding(false);
                   categoryGrid.setSelector(ring());
                   categoryGrid.setDrawSelectorOnTop(true);
                   tiles = new Tiles();
@@ -302,10 +321,12 @@ jobs:
 
                   LinearLayout form = new LinearLayout(this);
                   form.setOrientation(LinearLayout.VERTICAL);
+                  form.setPadding(dp(4), 0, dp(4), dp(24));
                   for (int i = 0; i < 4; i++) {
                       final int slot = i;
                       String id = SLOT_IDS[i];
-                      TextView head = text(16);
+                      TextView head = text(17);
+                      head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                       head.setPadding(dp(4), dp(14), 0, dp(4));
                       form.addView(head);
                       slotTitle[i] = head;
@@ -319,20 +340,20 @@ jobs:
                                   InputType.TYPE_TEXT_VARIATION_PASSWORD);
                           Button use = button("Save & Use");
                           use.setOnClickListener(v -> useXtream(slot));
-                          buttons.addView(use, new LinearLayout.LayoutParams(0, -2, 1));
+                          buttons.addView(use, weighted());
                       } else {
                           mUrl[i - 2] = field(form, "M3U playlist URL", prefs.getString(id + "_url", ""),
                                   InputType.TYPE_TEXT_VARIATION_URI);
                           Button use = button("Save & Use");
                           use.setOnClickListener(v -> useM3uSlot(slot - 2));
-                          buttons.addView(use, new LinearLayout.LayoutParams(0, -2, 1));
+                          buttons.addView(use, weighted());
                           Button file = button("Open file");
                           file.setOnClickListener(v -> pickFile(slot - 2));
-                          buttons.addView(file, new LinearLayout.LayoutParams(0, -2, 1));
+                          buttons.addView(file, weighted());
                       }
                       Button clear = button("Clear");
                       clear.setOnClickListener(v -> clearSlot(slot));
-                      buttons.addView(clear, new LinearLayout.LayoutParams(0, -2, 1));
+                      buttons.addView(clear, weighted());
                       form.addView(buttons);
                   }
                   TextView toolsHead = text(16);
@@ -342,10 +363,10 @@ jobs:
                   LinearLayout backupRow = new LinearLayout(this);
                   Button backup = button("Backup to storage");
                   backup.setOnClickListener(v -> startBackup());
-                  backupRow.addView(backup, new LinearLayout.LayoutParams(0, -2, 1));
+                  backupRow.addView(backup, weighted());
                   Button restore = button("Restore backup");
                   restore.setOnClickListener(v -> startRestore());
-                  backupRow.addView(restore, new LinearLayout.LayoutParams(0, -2, 1));
+                  backupRow.addView(restore, weighted());
                   form.addView(backupRow);
                   Button hiddenButton = button("Hidden categories");
                   hiddenButton.setOnClickListener(v -> manageHidden());
@@ -369,7 +390,7 @@ jobs:
                   intro.setClickable(true);
                   ImageView logo = new ImageView(this);
                   logo.setImageResource(R.drawable.logo);
-                  intro.addView(logo, new LinearLayout.LayoutParams(dp(140), dp(140)));
+                  intro.addView(logo, new LinearLayout.LayoutParams(dp(160), dp(160)));
                   TextView name = text(28);
                   name.setText("IPTV Player");
                   name.setGravity(Gravity.CENTER);
@@ -436,20 +457,52 @@ jobs:
               }
 
               // A bright border that can be seen from across the room. Width is in pixels.
-              private static Drawable ring() {
+              private static float density() {
+                  return android.content.res.Resources.getSystem().getDisplayMetrics().density;
+              }
+
+              private static GradientDrawable shape(int fill, int stroke, float strokeDp, float radiusDp) {
                   GradientDrawable g = new GradientDrawable();
-                  g.setColor(0x5540A9FF);
-                  float density = android.content.res.Resources.getSystem().getDisplayMetrics().density;
-                  g.setCornerRadius(8 * density);
-                  g.setStroke(Math.round(3 * Math.max(1f, density)), ACCENT);
+                  g.setColor(fill);
+                  g.setCornerRadius(radiusDp * density());
+                  if (strokeDp > 0) g.setStroke(Math.max(1, Math.round(strokeDp * density())), stroke);
                   return g;
+              }
+
+              static Drawable cardShape(int fill, int stroke, float radiusDp) {
+                  return shape(fill, stroke, 1, radiusDp);
+              }
+
+              // Focus ring: a soft glow outside and a bright border inside, easy to see from across the room.
+              private static Drawable ring() {
+                  int inset = Math.round(3 * density());
+                  android.graphics.drawable.LayerDrawable l = new android.graphics.drawable.LayerDrawable(new Drawable[] {
+                          shape(0x00000000, 0x443DA5FF, 6, 12),
+                          shape(0x293DA5FF, ACCENT, 2, 10) });
+                  l.setLayerInset(1, inset, inset, inset, inset);
+                  return l;
+              }
+
+              // A rounded card that glows when it has focus.
+              static Drawable pill(int fill, int border) {
+                  StateListDrawable d = new StateListDrawable();
+                  d.addState(new int[] { android.R.attr.state_pressed }, ring());
+                  d.addState(new int[] { android.R.attr.state_focused }, ring());
+                  d.addState(new int[0], shape(fill, border, 1, 10));
+                  return d;
+              }
+
+              private LinearLayout.LayoutParams weighted() {
+                  LinearLayout.LayoutParams p = weighted();
+                  p.setMargins(dp(3), dp(3), dp(3), dp(3));
+                  return p;
               }
 
               static Drawable highlight() {
                   StateListDrawable d = new StateListDrawable();
                   d.addState(new int[] { android.R.attr.state_pressed }, ring());
                   d.addState(new int[] { android.R.attr.state_focused }, ring());
-                  d.addState(new int[] { android.R.attr.state_selected }, new ColorDrawable(CHOSEN));
+                  d.addState(new int[] { android.R.attr.state_selected }, shape(CHOSEN, 0, 0, 10));
                   d.addState(new int[0], new ColorDrawable(0));
                   return d;
               }
@@ -459,7 +512,8 @@ jobs:
                   b.setText(label);
                   b.setAllCaps(false);
                   b.setTextColor(0xFFFFFFFF);
-                  b.setBackground(highlight());
+                  b.setBackground(pill(CARD2, BORDER));
+                  b.setPadding(dp(14), dp(10), dp(14), dp(10));
                   return b;
               }
 
@@ -467,7 +521,8 @@ jobs:
                   ListView l = new ListView(this);
                   l.setSelector(ring());
                   l.setDrawSelectorOnTop(true);
-                  l.setDivider(null);
+                  l.setDivider(new ColorDrawable(0));
+                  l.setDividerHeight(dp(6));
                   l.setOverScrollMode(View.OVER_SCROLL_NEVER);
                   l.setFastScrollEnabled(true);
                   l.setPadding(dp(4), 0, dp(4), 0);
@@ -483,9 +538,11 @@ jobs:
                   e.setInputType(InputType.TYPE_CLASS_TEXT | type);
                   e.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
                   e.setText(value);
-                  e.setBackground(highlight());
+                  e.setBackground(pill(CARD, BORDER));
                   e.setPadding(dp(12), dp(10), dp(12), dp(10));
-                  parent.addView(e);
+                  LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(-1, -2);
+                  fieldParams.setMargins(0, dp(4), 0, dp(4));
+                  parent.addView(e, fieldParams);
                   return e;
               }
 
@@ -1215,7 +1272,7 @@ jobs:
                       url = server + "/" + folder + "/" + Uri.encode(user) + "/" + Uri.encode(pass)
                               + "/" + item.id + "." + ext;
                   }
-                  screen.open(item.name, url, tab == LIVE);
+                  screen.open(item.name, item.icon, url, tab == LIVE);
               }
 
               private void step(int direction) {
@@ -1238,6 +1295,17 @@ jobs:
                       if (event.getAction() == KeyEvent.ACTION_UP) hideCategory(categoryGrid.getSelectedItemPosition());
                       return true;
                   }
+                  // Left inside the category tiles or the channel list only moves inside them.
+                  // At the first tile or in the list it does nothing, so it never throws the focus into the menu.
+                  if (screen.getVisibility() != View.VISIBLE && event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT) {
+                      View current = getCurrentFocus();
+                      if (current == itemList) return true;
+                      if (current == categoryGrid) {
+                          int columns = Math.max(1, categoryGrid.getNumColumns());
+                          int selected = categoryGrid.getSelectedItemPosition();
+                          if (selected < 0 || selected % columns == 0) return true;
+                      }
+                  }
                   View focus = getCurrentFocus();
                   if (screen.getVisibility() != View.VISIBLE && event.getAction() == KeyEvent.ACTION_DOWN && focus != null) {
                       int key = event.getKeyCode();
@@ -1245,13 +1313,7 @@ jobs:
                           View target = categoryGrid.getVisibility() == View.VISIBLE ? categoryGrid : itemList;
                           if (target.requestFocus()) return true;
                       }
-                      if (key == KeyEvent.KEYCODE_DPAD_LEFT && !inMenu(focus) && !(focus instanceof EditText)) {
-                          View left = focus.focusSearch(View.FOCUS_LEFT);
-                          if (left == null || left == focus || inMenu(left)) {
-                              tabs[tab].requestFocus();
-                              return true;
-                          }
-                      }
+                      // Left no longer jumps to the menu. Back or the menu itself is the way there.
                   }
                   return super.dispatchKeyEvent(event);
               }
@@ -1305,18 +1367,18 @@ jobs:
                           tile = new LinearLayout(MainActivity.this);
                           tile.setGravity(Gravity.CENTER_VERTICAL);
                           tile.setPadding(dp(12), dp(6), dp(10), dp(6));
-                          tile.setMinimumHeight(dp(68));
-                          GradientDrawable shape = new GradientDrawable();
-                          shape.setColor(0xFF2B2B30);
-                          shape.setCornerRadius(dp(8));
-                          tile.setBackground(shape);
+                          tile.setMinimumHeight(dp(72));
+                          tile.setBackground(shape(CARD, BORDER, 1, 12));
                           TextView name = text(15);
                           name.setLines(2);
+                          name.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
                           name.setGravity(Gravity.CENTER_VERTICAL);
                           name.setEllipsize(TextUtils.TruncateAt.END);
-                          tile.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                          tile.addView(name, weighted());
                           TextView count = text(13);
-                          count.setTextColor(0xFFAAAAAA);
+                          count.setTextColor(MUTED);
+                          count.setBackground(shape(0x1FFFFFFF, 0, 0, 10));
+                          count.setPadding(dp(8), dp(2), dp(8), dp(2));
                           tile.addView(count);
                       }
                       ((TextView) tile.getChildAt(0)).setText(data.get(position).name);
@@ -1332,6 +1394,16 @@ jobs:
                   private int chosen = -1;
 
                   Rows(boolean withIcon) { this.withIcon = withIcon; }
+
+                  private Drawable.ConstantState card, picked;
+
+                  Drawable rowBackground(boolean current) {
+                      if (card == null) {
+                          card = shape(CARD, BORDER, 1, 10).getConstantState();
+                          picked = shape(CHOSEN, ACCENT, 1, 10).getConstantState();
+                      }
+                      return (current ? picked : card).newDrawable();
+                  }
 
                   void show(List<Item> items, int chosen) {
                       this.data = items;
@@ -1350,12 +1422,15 @@ jobs:
                       if (row == null) {
                           row = new LinearLayout(MainActivity.this);
                           row.setGravity(Gravity.CENTER_VERTICAL);
-                          row.setPadding(dp(8), dp(6), dp(8), dp(6));
-                          row.setMinimumHeight(dp(48));
+                          row.setPadding(dp(10), dp(8), dp(12), dp(8));
+                          row.setMinimumHeight(dp(56));
                           if (withIcon) {
                               ImageView image = new ImageView(MainActivity.this);
                               LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(48), dp(48));
                               p.rightMargin = dp(12);
+                              image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                              image.setPadding(dp(4), dp(4), dp(4), dp(4));
+                              image.setBackground(shape(0x14FFFFFF, 0, 0, 8));
                               row.addView(image, p);
                           }
                           TextView label = text(16);
@@ -1364,7 +1439,7 @@ jobs:
                           row.addView(label);
                       }
                       Item item = data.get(position);
-                      row.setBackgroundColor(position == chosen ? CHOSEN : 0);
+                      row.setBackground(rowBackground(position == chosen));
                       TextView label = (TextView) row.getChildAt(row.getChildCount() - 1);
                       String shownName = withIcon && tab == LIVE ? (position + 1) + ".  " + item.name : item.name;
                       if (withIcon && openSeries == null && tab != SETTINGS
@@ -1381,7 +1456,7 @@ jobs:
               }
 
               // A small image loader, so that no extra library is needed.
-              private void loadImage(ImageView view, String address) {
+              void loadImage(ImageView view, String address) {
                   view.setTag(address);
                   Bitmap cached = cache.get(address);
                   view.animate().cancel();
@@ -1500,10 +1575,12 @@ jobs:
               private final PlayerView video;
               private final LinearLayout top, bottom;
               private final TextView title, time, hint;
+              private final ImageView logo;
               private final SeekBar seek;
-              private final Button playButton, lockButton, nextButton;
+              private final Button playButton, lockButton, nextButton, aspectButton, infoButton;
               private final View timelineRow;
               private final List<View> vodOnly = new ArrayList<>();
+              private final List<View> liveOnly = new ArrayList<>();
               private final Handler handler = new Handler(Looper.getMainLooper());
               private boolean live, locked;
               private final TextView info;
@@ -1511,6 +1588,8 @@ jobs:
               private long measuredAt;
               private float fps;
               private int aspect = 0, speed = 2;
+              private boolean infoOn = true;
+              private static final String[] ASPECTS = { "Fit", "Stretch", "Zoom" };
               private float downX, downY, lastY;
               private long downPosition, target;
               private int gesture;
@@ -1546,10 +1625,29 @@ jobs:
                   video.setFocusable(false);
                   addView(video);
 
-                  title = label(18);
-                  top = bar();
+                  title = label(20);
+                  title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  title.setShadowLayer(6f, 0f, 2f, 0xFF000000);
+                  title.setSingleLine(true);
+                  title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                  title.setMaxWidth(dp(520));
+                  logo = new ImageView(activity);
+                  logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  logo.setPadding(dp(4), dp(4), dp(4), dp(4));
+                  logo.setBackground(MainActivity.cardShape(0x66000000, 0x44FFFFFF, 12));
+                  // channel badge, top left
+                  top = new LinearLayout(activity);
+                  top.setOrientation(LinearLayout.HORIZONTAL);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  top.setBackground(MainActivity.cardShape(0x99000000, 0x33FFFFFF, 14));
+                  top.setPadding(dp(8), dp(8), dp(16), dp(8));
+                  LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+                  logoParams.rightMargin = dp(12);
+                  top.addView(logo, logoParams);
                   top.addView(title);
-                  addView(top, new LayoutParams(-1, -2, Gravity.TOP));
+                  LayoutParams badge = new LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+                  badge.setMargins(dp(24), dp(20), dp(24), 0);
+                  addView(top, badge);
 
                   hint = label(22);
                   hint.setBackgroundColor(0xAA000000);
@@ -1588,6 +1686,7 @@ jobs:
                   bottom.addView(timeline);
                   timelineRow = timeline;
 
+                  // Row 1. Live TV shows only Prev, Next and Mute. The rest is for movies and series.
                   LinearLayout main = new LinearLayout(activity);
                   main.setGravity(Gravity.CENTER);
                   button(main, "Prev", () -> host.step(-1));
@@ -1596,8 +1695,8 @@ jobs:
                   vodOnly.add(playButton);
                   vodOnly.add(button(main, "+10s", () -> jump(10000)));
                   nextButton = button(main, "Next", () -> host.step(1));
-                  button(main, "Vol -", () -> volume(AudioManager.ADJUST_LOWER));
-                  button(main, "Vol +", () -> volume(AudioManager.ADJUST_RAISE));
+                  vodOnly.add(button(main, "Vol -", () -> volume(AudioManager.ADJUST_LOWER)));
+                  vodOnly.add(button(main, "Vol +", () -> volume(AudioManager.ADJUST_RAISE)));
                   button(main, "Mute", () -> {
                       boolean mute = player.getVolume() > 0;
                       player.setVolume(mute ? 0f : 1f);
@@ -1605,20 +1704,25 @@ jobs:
                   });
                   bottom.addView(main);
 
+                  // Row 2. Live TV: Audio, Quality, Aspect, Info, Lock.
                   LinearLayout more = new LinearLayout(activity);
                   more.setGravity(Gravity.CENTER);
                   button(more, "Audio", () -> chooseTrack(C.TRACK_TYPE_AUDIO, "Audio track"));
                   vodOnly.add(button(more, "Subtitle", () -> chooseTrack(C.TRACK_TYPE_TEXT, "Subtitle")));
                   button(more, "Quality", () -> chooseTrack(C.TRACK_TYPE_VIDEO, "Video quality"));
-                  button(more, "Aspect", this::nextAspect);
+                  aspectButton = button(more, "Aspect: Fit", this::nextAspect);
                   vodOnly.add(button(more, "Speed", this::nextSpeed));
+                  infoButton = button(more, "Info", this::toggleInfo);
+                  liveOnly.add(infoButton);
                   lockButton = button(more, "Lock", () -> {
                       locked = true;
                       hideControls();
                       showHint("Locked. Long press the screen or press Back to unlock");
                   });
                   bottom.addView(more);
-                  addView(bottom, new LayoutParams(-1, -2, Gravity.BOTTOM));
+                  LayoutParams barParams = new LayoutParams(-1, -2, Gravity.BOTTOM);
+                  barParams.setMargins(dp(32), 0, dp(32), dp(20));
+                  addView(bottom, barParams);
                   hideControls();
               }
 
@@ -1634,8 +1738,8 @@ jobs:
               private LinearLayout bar() {
                   LinearLayout l = new LinearLayout(activity);
                   l.setOrientation(LinearLayout.VERTICAL);
-                  l.setBackgroundColor(0xBB000000);
-                  l.setPadding(dp(16), dp(8), dp(16), dp(8));
+                  l.setBackground(MainActivity.cardShape(0xCC0E1118, 0x33FFFFFF, 16));
+                  l.setPadding(dp(16), dp(10), dp(16), dp(10));
                   return l;
               }
 
@@ -1648,21 +1752,36 @@ jobs:
                   b.setMinimumWidth(0);
                   b.setPadding(dp(2), 0, dp(2), 0);
                   b.setTextColor(0xFFFFFFFF);
-                  b.setBackground(MainActivity.highlight());
+                  b.setBackground(MainActivity.pill(0x2EFFFFFF, 0x22FFFFFF));
+                  b.setSingleLine(true);
+                  b.setEllipsize(android.text.TextUtils.TruncateAt.END);
                   b.setOnClickListener(v -> {
                       keepControls();
                       action.run();
                   });
-                  row.addView(b, new LinearLayout.LayoutParams(0, dp(44), 1));
+                  LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(44), 1);
+                  cell.setMargins(dp(4), dp(4), dp(4), dp(4));
+                  row.addView(b, cell);
                   return b;
               }
 
-              void open(String name, String url, boolean isLive) {
+              void open(String name, String icon, String url, boolean isLive) {
                   live = isLive;
                   title.setText(name);
+                  // the channel logo shows next to the name for live TV
+                  if (isLive && icon != null && icon.startsWith("http")) {
+                      logo.setVisibility(VISIBLE);
+                      ((MainActivity) activity).loadImage(logo, icon);
+                  } else {
+                      logo.setTag(null);
+                      logo.setImageDrawable(null);
+                      logo.setVisibility(GONE);
+                  }
                   // live TV has no timeline, seeking, pause, subtitle or speed buttons
                   timelineRow.setVisibility(live ? GONE : VISIBLE);
                   for (View v : vodOnly) v.setVisibility(live ? GONE : VISIBLE);
+                  for (View v : liveOnly) v.setVisibility(live ? VISIBLE : GONE);
+                  aspectButton.setText("Aspect: " + ASPECTS[aspect]);
                   player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                           .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
                   player.setPlaybackSpeed(1f);
@@ -1758,7 +1877,7 @@ jobs:
               private void updateInfo() {
                   Format format = player.getVideoFormat();
                   DecoderCounters counters = player.getVideoDecoderCounters();
-                  if (!live || format == null || format.height <= 0) {
+                  if (!live || !infoOn || format == null || format.height <= 0) {
                       info.setVisibility(GONE);
                       return;
                   }
@@ -1810,12 +1929,19 @@ jobs:
                   audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
               }
 
+              private void toggleInfo() {
+                  infoOn = !infoOn;
+                  updateInfo();
+                  showHint(infoOn ? "Info on" : "Info off");
+              }
+
               private void nextAspect() {
                   int[] modes = { AspectRatioFrameLayout.RESIZE_MODE_FIT, AspectRatioFrameLayout.RESIZE_MODE_FILL,
                           AspectRatioFrameLayout.RESIZE_MODE_ZOOM };
                   aspect = (aspect + 1) % modes.length;
                   video.setResizeMode(modes[aspect]);
-                  showHint(new String[] { "Fit", "Stretch", "Zoom" }[aspect]);
+                  aspectButton.setText("Aspect: " + ASPECTS[aspect]);
+                  showHint("Aspect: " + ASPECTS[aspect]);
               }
 
               private void nextSpeed() {
@@ -1967,8 +2093,47 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="320dp" android:height="180dp"
               android:viewportWidth="320" android:viewportHeight="180">
-              <path android:fillColor="#1565C0" android:pathData="M0,0h320v180h-320z" />
-              <path android:fillColor="#FFFFFF" android:pathData="M125,50L215,90L125,130Z" />
+              <path android:fillColor="#0B1020"
+                  android:pathData="M0,0h320v180h-320z" />
+              <group android:pivotX="54" android:pivotY="54" android:translateX="106" android:translateY="36"
+                  android:scaleX="2" android:scaleY="2">
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.10"
+                  android:pathData="M-4,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.14"
+                  android:pathData="M10,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.10"
+                  android:pathData="M28,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.14"
+                  android:pathData="M42,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#151B2B"
+                  android:pathData="M22,26H86Q92,26 92,32V70Q92,76 86,76H22Q16,76 16,70V32Q16,26 22,26Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:fillColor="#070A14"
+                  android:pathData="M23,32H85V70H23Z" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M54,76V84" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M40,85H68" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:fillColor="#2F8CFF" android:strokeColor="#2F8CFF" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:fillColor="#FF3B55" android:strokeColor="#FF3B55" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              </group>
           </vector>
           EOF_FILE
           mkdir -p app/src/main/res/drawable
@@ -2017,12 +2182,152 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
-                  android:pathData="M36,12L54,30L72,12" />
-              <path android:fillColor="#E53935"
-                  android:pathData="M20,28H88Q100,28 100,40V84Q100,96 88,96H20Q8,96 8,84V40Q8,28 20,28Z" />
-              <path android:fillColor="#FFFFFF" android:pathData="M43,45L74,62L43,79Z" />
+              <path android:fillColor="#0B1020"
+                  android:pathData="M22,0H86Q108,0 108,22V86Q108,108 86,108H22Q0,108 0,86V22Q0,0 22,0Z" />
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.10"
+                  android:pathData="M-4,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.14"
+                  android:pathData="M10,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.10"
+                  android:pathData="M28,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.14"
+                  android:pathData="M42,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#151B2B"
+                  android:pathData="M22,26H86Q92,26 92,32V70Q92,76 86,76H22Q16,76 16,70V32Q16,26 22,26Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:fillColor="#070A14"
+                  android:pathData="M23,32H85V70H23Z" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M54,76V84" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M40,85H68" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:fillColor="#2F8CFF" android:strokeColor="#2F8CFF" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:fillColor="#FF3B55" android:strokeColor="#FF3B55" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
           </vector>
+          EOF_FILE
+          mkdir -p app/src/main/res/mipmap app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/drawable/ic_launcher_bg.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0B1020"
+                  android:pathData="M0,0h108v108h-108z" />
+          </vector>
+          EOF_FILE
+          cat > app/src/main/res/drawable/ic_launcher_fg.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <group android:pivotX="54" android:pivotY="54" android:scaleX="0.7" android:scaleY="0.7">
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.10"
+                  android:pathData="M-4,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.14"
+                  android:pathData="M10,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.10"
+                  android:pathData="M28,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.14"
+                  android:pathData="M42,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#151B2B"
+                  android:pathData="M22,26H86Q92,26 92,32V70Q92,76 86,76H22Q16,76 16,70V32Q16,26 22,26Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:fillColor="#070A14"
+                  android:pathData="M23,32H85V70H23Z" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M54,76V84" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M40,85H68" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:fillColor="#2F8CFF" android:strokeColor="#2F8CFF" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:fillColor="#FF3B55" android:strokeColor="#FF3B55" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              </group>
+          </vector>
+          EOF_FILE
+          cat > app/src/main/res/mipmap/ic_launcher.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0B1020"
+                  android:pathData="M22,0H86Q108,0 108,22V86Q108,108 86,108H22Q0,108 0,86V22Q0,0 22,0Z" />
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.10"
+                  android:pathData="M-4,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#2F8CFF" android:fillAlpha="0.14"
+                  android:pathData="M10,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.10"
+                  android:pathData="M28,54a42,42 0 1,0 84,0a42,42 0 1,0 -84,0z" />
+              <path android:fillColor="#FF3B55" android:fillAlpha="0.14"
+                  android:pathData="M42,54a28,28 0 1,0 56,0a28,28 0 1,0 -56,0z" />
+              <path android:fillColor="#151B2B"
+                  android:pathData="M22,26H86Q92,26 92,32V70Q92,76 86,76H22Q16,76 16,70V32Q16,26 22,26Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="6" android:strokeAlpha="0.25" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H22Q16,26 16,32V70Q16,76 22,76H54" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="2.6" android:strokeLineCap="round"
+                  android:pathData="M54,26H86Q92,26 92,32V70Q92,76 86,76H54" />
+              <path android:fillColor="#070A14"
+                  android:pathData="M23,32H85V70H23Z" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M54,76V84" />
+              <path android:strokeColor="#8FA3C7" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M40,85H68" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="11" android:strokeAlpha="0.16" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:strokeColor="#2F8CFF" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:strokeColor="#FF3B55" android:strokeWidth="5.5" android:strokeAlpha="0.32" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+              <path android:fillColor="#2F8CFF" android:strokeColor="#2F8CFF" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M45,39L56.5,45V57L45,63Z" />
+              <path android:fillColor="#FF3B55" android:strokeColor="#FF3B55" android:strokeWidth="1" android:strokeLineJoin="round"
+                  android:pathData="M56,44.7L68,51L56,57.3Z" />
+          </vector>
+          EOF_FILE
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg" />
+              <foreground android:drawable="@drawable/ic_launcher_fg" />
+          </adaptive-icon>
           EOF_FILE
       - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
