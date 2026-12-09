@@ -35,8 +35,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 12
-                  versionName "3.5.2"
+                  versionCode 15
+                  versionName "3.8"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -182,6 +182,15 @@ jobs:
               private final TextView[] slotTitle = new TextView[4];
               private ValueAnimator railAnim;
               private int pendingSlot;
+              private EditText syncUrlBox, syncCodeBox;
+              private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+              private boolean applyingRemote;
+              private final Runnable poll = new Runnable() {
+                  @Override public void run() {
+                      if (syncReady()) pullSync(false);
+                      ui.postDelayed(this, 45000);
+                  }
+              };
 
               private static final int PICK_FILE = 1, BACKUP_FILE = 2, RESTORE_FILE = 3;
               private static final String FAVORITES = "*favorites*";
@@ -369,6 +378,54 @@ jobs:
                   restore.setOnClickListener(v -> startRestore());
                   backupRow.addView(restore, weighted());
                   form.addView(backupRow);
+                  TextView phoneHead = text(17);
+                  phoneHead.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  phoneHead.setText("Manage from phone (same Wi-Fi)");
+                  phoneHead.setPadding(dp(4), dp(18), 0, dp(2));
+                  form.addView(phoneHead);
+                  phonePinBox = field(form, "Phone PIN (4 to 8 digits)", loadPhonePin(), InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                  Button phoneButton = button("Save PIN & show address");
+                  phoneButton.setOnClickListener(v -> {
+                      String pin = phonePinBox.getText().toString().trim();
+                      if (!pin.matches("[0-9]{4,8}")) {
+                          toast("PIN must be 4 to 8 digits");
+                          return;
+                      }
+                      prefs.edit().putString("phone_pin", pin).putBoolean("phone_auto", true).apply();
+                      phonePin = pin;
+                      startPhoneServer(true);
+                  });
+                  form.addView(phoneButton);
+                  phoneInfo = text(14);
+                  phoneInfo.setTextColor(MUTED);
+                  phoneInfo.setPadding(dp(4), dp(4), 0, dp(4));
+                  form.addView(phoneInfo);
+                  refreshPhoneInfo();
+                  TextView cloudHead = text(17);
+                  cloudHead.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  cloudHead.setText("Phone control from anywhere (optional cloud sync)");
+                  cloudHead.setPadding(dp(4), dp(18), 0, dp(2));
+                  form.addView(cloudHead);
+                  TextView cloudHelp = text(13);
+                  cloudHelp.setTextColor(MUTED);
+                  cloudHelp.setText("Enter the same database URL and code in controller.html on your phone to add or remove playlists from anywhere.");
+                  cloudHelp.setPadding(dp(4), 0, 0, dp(4));
+                  form.addView(cloudHelp);
+                  syncUrlBox = field(form, "Database URL (https://xxxx-default-rtdb.firebaseio.com)",
+                          prefs.getString("sync_url", ""), InputType.TYPE_TEXT_VARIATION_URI);
+                  syncCodeBox = field(form, "Sync code (keep it secret)", prefs.getString("sync_code", ""),
+                          InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                  LinearLayout syncRow = new LinearLayout(this);
+                  Button syncSave = button("Save & Sync");
+                  syncSave.setOnClickListener(v -> saveSync());
+                  syncRow.addView(syncSave, weighted());
+                  Button syncNew = button("New code");
+                  syncNew.setOnClickListener(v -> {
+                      syncCodeBox.setText(newSyncCode());
+                      toast("Press Save & Sync to use the new code");
+                  });
+                  syncRow.addView(syncNew, weighted());
+                  form.addView(syncRow);
                   Button hiddenButton = button("Hidden categories");
                   hiddenButton.setOnClickListener(v -> manageHidden());
                   form.addView(hiddenButton);
@@ -560,6 +617,7 @@ jobs:
                   status.setText("");
                   if (index == SETTINGS) {
                       title.setText("Settings");
+                      refreshPhoneInfo();
                       return;
                   }
                   title.setText(new String[] { "TV Channels", "Movies", "Series" }[index]);
@@ -607,6 +665,7 @@ jobs:
               }
 
               private void afterSwitch() {
+              pushSync();
                   clearData();
                   searchBox.setText("");
                   updateSlotLabels();
@@ -670,7 +729,10 @@ jobs:
                   }
                   e.apply();
                   if (id.equals(prefs.getString("active", ""))) logout();
-                  else updateSlotLabels();
+                  else {
+                  updateSlotLabels();
+                  pushSync();
+                  }
                   toast(SLOT_NAMES[slot] + " cleared");
               }
 
@@ -681,6 +743,7 @@ jobs:
                           .putString("active", "").apply();
                   clearData();
                   updateSlotLabels();
+                  pushSync();
                   toast("Logged out. Saved accounts are kept");
               }
 
@@ -775,6 +838,7 @@ jobs:
                           xPass[i].setText(prefs.getString(SLOT_IDS[i] + "_pass", ""));
                           mUrl[i].setText(prefs.getString(SLOT_IDS[i + 2] + "_url", ""));
                       }
+                      pushSync();
                       toast("Backup restored");
                       if (hasSource()) afterSwitch();
                       else {
@@ -1521,6 +1585,396 @@ jobs:
                   return new String(downloadBytes(address, limit), "UTF-8");
               }
 
+              // ---- Phone control on the same Wi-Fi: a tiny web page served by this app ----
+              private java.net.ServerSocket phoneServer;
+              private static final int PHONE_PORT = 8787;
+              private EditText phonePinBox;
+              private TextView phoneInfo;
+              private String phonePin = "";
+              private int phoneFails;
+
+              // The port and the PIN never change, so the address on the phone stays the same.
+              private String loadPhonePin() {
+                  String pin = prefs.getString("phone_pin", "");
+                  if (pin.isEmpty()) {
+                      pin = String.valueOf(100000 + new java.security.SecureRandom().nextInt(900000));
+                      prefs.edit().putString("phone_pin", pin).apply();
+                  }
+                  return pin;
+              }
+
+              private void startPhoneServer(boolean showDialog) {
+                  if (phoneServer != null && !phoneServer.isClosed()) {
+                      refreshPhoneInfo();
+                      if (showDialog) showPhoneInfo();
+                      return;
+                  }
+                  phonePin = loadPhonePin();
+                  phoneFails = 0;
+                  Thread thread = new Thread(() -> {
+                      java.net.ServerSocket listener;
+                      try {
+                          listener = new java.net.ServerSocket();
+                          listener.setReuseAddress(true);
+                          listener.bind(new java.net.InetSocketAddress(PHONE_PORT));
+                      } catch (IOException e) {
+                          runOnUiThread(() -> {
+                              refreshPhoneInfo();
+                              if (showDialog) toast("Port " + PHONE_PORT + " is busy. Close the other app that uses it");
+                          });
+                          return;
+                      }
+                      phoneServer = listener;
+                      runOnUiThread(() -> {
+                          refreshPhoneInfo();
+                          if (showDialog) showPhoneInfo();
+                      });
+                      while (!listener.isClosed()) {
+                          try {
+                              java.net.Socket client = listener.accept();
+                              network.execute(() -> handlePhone(client));
+                          } catch (IOException e) {
+                              break;
+                          }
+                      }
+                  });
+                  thread.setDaemon(true);
+                  thread.start();
+              }
+
+              private void stopPhoneServer() {
+                  java.net.ServerSocket s = phoneServer;
+                  phoneServer = null;
+                  if (s != null) {
+                      try {
+                          s.close();
+                      } catch (IOException ignored) {
+                          // already closed
+                      }
+                  }
+                  runOnUiThread(this::refreshPhoneInfo);
+              }
+
+              private String phoneAddressText() {
+                  String ip = localIp();
+                  if (ip.isEmpty()) return "No Wi-Fi or network was found. Connect this device to the same Wi-Fi as your phone.";
+                  return "On your phone (same Wi-Fi) open:\n\nhttp://" + ip + ":" + PHONE_PORT + "\n\nPIN: " + phonePin;
+              }
+
+              private void refreshPhoneInfo() {
+                  if (phoneInfo == null) return;
+                  boolean on = phoneServer != null && !phoneServer.isClosed();
+                  String ip = localIp();
+                  phoneInfo.setText(on && !ip.isEmpty()
+                          ? "On: http://" + ip + ":" + PHONE_PORT + "   PIN: " + phonePin
+                          : on ? "On, but no Wi-Fi was found" : "Phone control is off");
+              }
+
+              private void showPhoneInfo() {
+                  new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                          .setTitle("Manage from phone")
+                          .setMessage(phoneAddressText()
+                                  + "\n\nThe port and PIN never change. To keep the IP the same too, reserve a fixed IP for this device"
+                                  + " in your router (DHCP reservation) or set a static IP in its Wi-Fi settings.")
+                          .setPositiveButton("OK", null)
+                          .setNegativeButton("Stop", (d, w) -> {
+                              prefs.edit().putBoolean("phone_auto", false).apply();
+                              stopPhoneServer();
+                              toast("Phone control stopped");
+                          })
+                          .show();
+              }
+
+              private String localIp() {
+                  String fallback = "";
+                  try {
+                      for (java.net.NetworkInterface nic : Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                          if (!nic.isUp() || nic.isLoopback()) continue;
+                          String name = nic.getName();
+                          for (java.net.InetAddress a : Collections.list(nic.getInetAddresses())) {
+                              if (!(a instanceof java.net.Inet4Address) || a.isLoopbackAddress()) continue;
+                              if (name.startsWith("wlan") || name.startsWith("eth")) return a.getHostAddress();
+                              if (fallback.isEmpty() && !name.startsWith("rmnet") && !name.startsWith("ccmni")
+                                      && !name.startsWith("tun")) fallback = a.getHostAddress();
+                          }
+                      }
+                  } catch (Exception ignored) {
+                      // no address
+                  }
+                  return fallback;
+              }
+
+              private static String readHttpLine(InputStream in) throws IOException {
+                  StringBuilder b = new StringBuilder();
+                  int c;
+                  while ((c = in.read()) != -1 && c != '\n') {
+                      if (c != '\r') b.append((char) c);
+                      if (b.length() > 8192) throw new IOException("line too long");
+                  }
+                  return c == -1 && b.length() == 0 ? null : b.toString();
+              }
+
+              private void sendHttp(OutputStream out, int code, String type, byte[] body) throws IOException {
+                  String text = code == 200 ? "OK" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" : "Error";
+                  String head = "HTTP/1.1 " + code + " " + text + "\r\nContent-Type: " + type + "\r\nContent-Length: "
+                          + body.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                  out.write(head.getBytes("UTF-8"));
+                  out.write(body);
+                  out.flush();
+              }
+
+              private void handlePhone(java.net.Socket client) {
+                  try (java.net.Socket s = client) {
+                      s.setSoTimeout(8000);
+                      InputStream in = new java.io.BufferedInputStream(s.getInputStream());
+                      String request = readHttpLine(in);
+                      if (request == null) return;
+                      String[] first = request.split(" ");
+                      int length = 0;
+                      String pin = "";
+                      String header;
+                      while ((header = readHttpLine(in)) != null && !header.isEmpty()) {
+                          String lower = header.toLowerCase(Locale.ROOT);
+                          if (lower.startsWith("content-length:")) length = Integer.parseInt(header.substring(15).trim());
+                          else if (lower.startsWith("x-pin:")) pin = header.substring(6).trim();
+                      }
+                      byte[] body = new byte[0];
+                      if (length > 0 && length <= 65536) {
+                          body = new byte[length];
+                          int got = 0;
+                          while (got < length) {
+                              int n = in.read(body, got, length - got);
+                              if (n < 0) break;
+                              got += n;
+                          }
+                      }
+                      String method = first[0];
+                      String path = first.length > 1 ? first[1] : "/";
+                      int q = path.indexOf('?');
+                      if (q >= 0) path = path.substring(0, q);
+                      OutputStream out = s.getOutputStream();
+                      if (path.equals("/") || path.equals("/index.html")) {
+                          byte[] page;
+                          try (InputStream asset = getAssets().open("phone.html")) {
+                              page = readAll(asset, 1024 * 1024);
+                          }
+                          sendHttp(out, 200, "text/html; charset=utf-8", page);
+                      } else if (path.equals("/api/data")) {
+                          if (phonePin.isEmpty() || !phonePin.equals(pin)) {
+                              if (++phoneFails >= 10) stopPhoneServer();
+                              sendHttp(out, 401, "application/json", "{\"error\":\"pin\"}".getBytes("UTF-8"));
+                          } else if (method.equals("GET")) {
+                              sendHttp(out, 200, "application/json", collectSlots().toString().getBytes("UTF-8"));
+                          } else if (method.equals("POST") || method.equals("PUT")) {
+                              JSONObject o = new JSONObject(new String(body, "UTF-8"));
+                              long stamp = System.currentTimeMillis();
+                              runOnUiThread(() -> {
+                                  applyRemote(o, stamp);
+                                  pushSync();
+                              });
+                              sendHttp(out, 200, "application/json", "{\"ok\":true}".getBytes("UTF-8"));
+                          } else {
+                              sendHttp(out, 405, "application/json", "{}".getBytes("UTF-8"));
+                          }
+                      } else {
+                          sendHttp(out, 404, "text/plain", "Not found".getBytes("UTF-8"));
+                      }
+                  } catch (Exception ignored) {
+                      // a broken request is dropped
+                  }
+              }
+
+              // ---- Cloud sync: playlists can be changed from a phone through a small online database ----
+              private boolean syncReady() {
+                  return prefs != null && !prefs.getString("sync_url", "").trim().isEmpty()
+                          && !prefs.getString("sync_code", "").trim().isEmpty();
+              }
+
+              private String syncAddress() {
+                  String base = prefs.getString("sync_url", "").trim();
+                  while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+                  return base + "/sync/" + prefs.getString("sync_code", "").trim() + ".json";
+              }
+
+              private String newSyncCode() {
+                  String letters = "abcdefghjkmnpqrstuvwxyz23456789";
+                  java.security.SecureRandom random = new java.security.SecureRandom();
+                  StringBuilder b = new StringBuilder();
+                  for (int i = 0; i < 16; i++) b.append(letters.charAt(random.nextInt(letters.length())));
+                  return b.toString();
+              }
+
+              private void saveSync() {
+                  String url = syncUrlBox.getText().toString().trim();
+                  String code = syncCodeBox.getText().toString().trim();
+                  if (url.isEmpty()) {
+                      prefs.edit().remove("sync_url").apply();
+                      toast("Cloud sync is off");
+                      return;
+                  }
+                  if (!url.contains("://")) url = "https://" + url;
+                  if (code.isEmpty()) code = newSyncCode();
+                  syncUrlBox.setText(url);
+                  syncCodeBox.setText(code);
+                  prefs.edit().putString("sync_url", url).putString("sync_code", code).putLong("sync_stamp", -1).apply();
+                  toast("Syncing...");
+                  pullSync(true);
+              }
+
+              private JSONObject collectSlots() throws Exception {
+                  JSONObject slots = new JSONObject();
+                  for (int i = 0; i < 4; i++) {
+                      String id = SLOT_IDS[i];
+                      JSONObject s = new JSONObject();
+                      if (i < 2) {
+                          s.put("server", prefs.getString(id + "_server", ""));
+                          s.put("user", prefs.getString(id + "_user", ""));
+                          s.put("pass", prefs.getString(id + "_pass", ""));
+                      } else {
+                          s.put("url", prefs.getString(id + "_url", ""));
+                      }
+                      slots.put(id, s);
+                  }
+                  JSONObject o = new JSONObject();
+                  o.put("active", prefs.getString("active", ""));
+                  o.put("slots", slots);
+                  return o;
+              }
+
+              // Sends the saved playlists to the cloud so the phone page sees them.
+              private void pushSync() {
+                  if (applyingRemote || !syncReady()) return;
+                  final String address = syncAddress();
+                  network.execute(() -> {
+                      try {
+                          JSONObject o = collectSlots();
+                          long now = System.currentTimeMillis();
+                          o.put("updated", now);
+                          HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+                          c.setRequestMethod("PUT");
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          c.setDoOutput(true);
+                          c.setRequestProperty("Content-Type", "application/json");
+                          try (OutputStream out = c.getOutputStream()) {
+                              out.write(o.toString().getBytes("UTF-8"));
+                          }
+                          int status = c.getResponseCode();
+                          c.disconnect();
+                          if (status / 100 == 2) prefs.edit().putLong("sync_stamp", now).apply();
+                          else runOnUiThread(() -> toast("Cloud sync failed (" + status + ")"));
+                      } catch (Exception e) {
+                          runOnUiThread(() -> toast("Cloud sync failed. No connection"));
+                      }
+                  });
+              }
+
+              // Reads the cloud copy. If the phone changed it, the changes are applied here.
+              private void pullSync(boolean manual) {
+                  if (!syncReady()) return;
+                  final String address = syncAddress();
+                  network.execute(() -> {
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+                          c.setConnectTimeout(8000);
+                          c.setReadTimeout(8000);
+                          int status = c.getResponseCode();
+                          if (status / 100 != 2) {
+                              c.disconnect();
+                              if (manual) runOnUiThread(() -> toast("Sync failed. Check the database URL and rules (" + status + ")"));
+                              return;
+                          }
+                          byte[] bytes;
+                          try (InputStream in = c.getInputStream()) {
+                              bytes = readAll(in, 1024 * 1024);
+                          } finally {
+                              c.disconnect();
+                          }
+                          String text = new String(bytes, "UTF-8").trim();
+                          if (text.isEmpty() || text.equals("null")) {
+                              pushSync();
+                              if (manual) runOnUiThread(() -> toast("Cloud sync is on"));
+                              return;
+                          }
+                          JSONObject o = new JSONObject(text);
+                          long stamp = o.optLong("updated", 0);
+                          if (stamp == prefs.getLong("sync_stamp", -1)) {
+                              if (manual) runOnUiThread(() -> toast("Already up to date"));
+                              return;
+                          }
+                          runOnUiThread(() -> applyRemote(o, stamp));
+                      } catch (Exception e) {
+                          if (manual) runOnUiThread(() -> toast("Sync failed. No connection or wrong URL"));
+                      }
+                  });
+              }
+
+              private void applyRemote(JSONObject o, long stamp) {
+                  applyingRemote = true;
+                  try {
+                      String oldKey = server + "|" + user + "|" + pass + "|" + m3u;
+                      JSONObject slots = o.optJSONObject("slots");
+                      if (slots == null) slots = new JSONObject();
+                      String active = o.optString("active", "");
+                      String s2 = "", u2 = "", p2 = "", m2 = "";
+                      SharedPreferences.Editor e = prefs.edit();
+                      for (int i = 0; i < 4; i++) {
+                          String id = SLOT_IDS[i];
+                          JSONObject s = slots.optJSONObject(id);
+                          if (s == null) s = new JSONObject();
+                          if (i < 2) {
+                              String a = s.optString("server", ""), b = s.optString("user", ""), c = s.optString("pass", "");
+                              e.putString(id + "_server", a).putString(id + "_user", b).putString(id + "_pass", c);
+                              if (id.equals(active)) {
+                                  s2 = a;
+                                  u2 = b;
+                                  p2 = c;
+                              }
+                          } else {
+                              String a = s.optString("url", "");
+                              e.putString(id + "_url", a);
+                              if (id.equals(active)) m2 = a;
+                          }
+                      }
+                      if (s2.isEmpty() && m2.isEmpty()) active = "";
+                      e.putString("active", active).putString("server", s2).putString("user", u2)
+                              .putString("pass", p2).putString("m3u", m2).putLong("sync_stamp", stamp).commit();
+                      server = s2;
+                      user = u2;
+                      pass = p2;
+                      m3u = m2;
+                      for (int i = 0; i < 2; i++) {
+                          xServer[i].setText(prefs.getString(SLOT_IDS[i] + "_server", ""));
+                          xUser[i].setText(prefs.getString(SLOT_IDS[i] + "_user", ""));
+                          xPass[i].setText(prefs.getString(SLOT_IDS[i] + "_pass", ""));
+                          mUrl[i].setText(prefs.getString(SLOT_IDS[i + 2] + "_url", ""));
+                      }
+                      updateSlotLabels();
+                      if (!oldKey.equals(server + "|" + user + "|" + pass + "|" + m3u)) {
+                          if (hasSource()) afterSwitch();
+                          else clearData();
+                          toast("Playlists updated from your phone");
+                      }
+                  } catch (Exception ignored) {
+                      // a broken cloud copy is ignored
+                  } finally {
+                      applyingRemote = false;
+                  }
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  ui.removeCallbacks(poll);
+                  ui.postDelayed(poll, 1500);
+                  // phone control starts by itself, so the address works whenever the app is open
+                  if (prefs != null && screen != null && prefs.getBoolean("phone_auto", true)) startPhoneServer(false);
+              }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  ui.removeCallbacks(poll);
+              }
+
               // If the app crashed last time, the error is shown on screen first so it can be copied or photographed.
               private boolean showCrashScreen() {
                   SharedPreferences crash = getSharedPreferences("crash", MODE_PRIVATE);
@@ -1574,6 +2028,7 @@ jobs:
                   network.shutdownNow();
                   images.shutdownNow();
                   if (screen != null) screen.release();
+                  stopPhoneServer();
                   super.onDestroy();
               }
           }
@@ -2378,6 +2833,186 @@ jobs:
               <background android:drawable="@drawable/ic_launcher_bg" />
               <foreground android:drawable="@drawable/ic_launcher_fg" />
           </adaptive-icon>
+          EOF_FILE
+          mkdir -p app/src/main/assets
+          cat > app/src/main/assets/phone.html <<'EOF_FILE'
+          <!doctype html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>IPTV Playlist Control</title>
+          <style>
+            :root { --bg:#0b0d12; --panel:#12151c; --card:#171b24; --line:#2a3142; --text:#eef1f7; --muted:#8a93a6; --accent:#3da5ff; --red:#ff4d5e; --ok:#3ddc97; }
+            * { box-sizing: border-box; }
+            body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+            main { max-width:640px; margin:0 auto; padding:16px 16px 96px; }
+            h1 { font-size:22px; margin:8px 0 4px; }
+            p.sub { color:var(--muted); margin:0 0 16px; font-size:14px; }
+            .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:14px; }
+            .card.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+            h2 { font-size:16px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+            .badge { font-size:12px; background:var(--accent); color:#04111f; border-radius:999px; padding:2px 8px; font-weight:600; }
+            label { display:block; color:var(--muted); font-size:13px; margin:8px 0 4px; }
+            input[type=text], input[type=url], input[type=password] { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:11px 12px; font-size:16px; }
+            input:focus { outline:2px solid var(--accent); border-color:transparent; }
+            .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+            button { background:#1f2636; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font-size:15px; cursor:pointer; }
+            button.primary { background:var(--accent); color:#04111f; border-color:var(--accent); font-weight:700; }
+            button.danger { color:var(--red); }
+            button:active { transform:scale(.98); }
+            .bar { position:fixed; left:0; right:0; bottom:0; background:rgba(11,13,18,.96); border-top:1px solid var(--line); padding:12px 16px; }
+            .bar .in { max-width:640px; margin:0 auto; display:flex; gap:8px; align-items:center; }
+            .bar .in button { flex:1; }
+            #status { position:fixed; left:16px; right:16px; bottom:78px; max-width:608px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:14px; color:var(--muted); z-index:5; }
+            #status:empty { display:none; }
+            #status.ok { color:var(--ok); } #status.err { color:var(--red); }
+            .hidden { display:none; }
+            .none { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:14px; }
+          </style>
+          </head>
+          <body>
+          <main>
+            <h1>Playlist control</h1>
+            <p class="sub">Add, change or remove playlists on the TV from this phone. Both must be on the same Wi-Fi.</p>
+
+            <section class="card" id="connect">
+              <h2>Connect</h2>
+              <label for="code">PIN shown on the TV</label>
+              <input id="code" type="password" inputmode="numeric" autocomplete="off" placeholder="4 digits">
+              <div class="row">
+                <button class="primary" id="load">Connect</button>
+              </div>
+            </section>
+            <div id="status"></div>
+
+            <div id="slots" class="hidden"></div>
+            <section class="card hidden" id="offcard">
+              <div class="none">
+                <input type="radio" name="active" id="a_none" value="">
+                <label for="a_none" style="margin:0">Use none (stop playlist on the TV)</label>
+              </div>
+            </section>
+          </main>
+
+          <div class="bar hidden" id="bar">
+            <div class="in">
+              <button id="reload">Reload</button>
+              <button class="primary" id="save">Save to TV</button>
+            </div>
+          </div>
+
+          <script>
+          (function () {
+            "use strict";
+            var SLOTS = [
+              { id: "x1", name: "Xtream 1", kind: "xtream" },
+              { id: "x2", name: "Xtream 2", kind: "xtream" },
+              { id: "m1", name: "M3U 1", kind: "m3u" },
+              { id: "m2", name: "M3U 2", kind: "m3u" }
+            ];
+            var $ = function (id) { return document.getElementById(id); };
+            var data = { active: "", slots: {} };
+
+            function store(key, value) { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (e) {} }
+            function fetchStore(key) { try { return localStorage.getItem(key) || ""; } catch (e) { return ""; } }
+
+            function say(text, kind) { var s = $("status"); s.textContent = text; s.className = kind || ""; }
+
+            function address() { return "/api/data"; }
+
+            function render() {
+              var box = $("slots"); box.innerHTML = "";
+              SLOTS.forEach(function (slot) {
+                var s = data.slots[slot.id] || {};
+                var card = document.createElement("section");
+                card.className = "card" + (data.active === slot.id ? " active" : "");
+                card.dataset.id = slot.id;
+                var fields = slot.kind === "xtream"
+                  ? [["server", "Server URL (http://example.com:8080)", "url"], ["user", "Username", "text"], ["pass", "Password", "password"]]
+                  : [["url", "Playlist URL (.m3u)", "url"]];
+                var h = document.createElement("h2");
+                h.textContent = slot.name;
+                if (data.active === slot.id) { var b = document.createElement("span"); b.className = "badge"; b.textContent = "On TV"; h.appendChild(b); }
+                card.appendChild(h);
+                fields.forEach(function (f) {
+                  var l = document.createElement("label"); l.textContent = f[1]; card.appendChild(l);
+                  var i = document.createElement("input"); i.type = f[2]; i.dataset.key = f[0]; i.value = s[f[0]] || "";
+                  i.autocomplete = "off"; i.autocapitalize = "off"; i.spellcheck = false;
+                  card.appendChild(i);
+                });
+                var row = document.createElement("div"); row.className = "row";
+                var r = document.createElement("label"); r.style.cssText = "display:flex;align-items:center;gap:8px;margin:0;color:var(--text)";
+                var radio = document.createElement("input"); radio.type = "radio"; radio.name = "active"; radio.value = slot.id;
+                radio.checked = data.active === slot.id;
+                r.appendChild(radio); r.appendChild(document.createTextNode("Use this one on the TV"));
+                row.appendChild(r);
+                var clear = document.createElement("button"); clear.className = "danger"; clear.textContent = "Clear";
+                clear.onclick = function () {
+                  card.querySelectorAll("input[data-key]").forEach(function (x) { x.value = ""; });
+                  if (radio.checked) $("a_none").checked = true;
+                };
+                row.appendChild(clear);
+                card.appendChild(row);
+                box.appendChild(card);
+              });
+              $("a_none").checked = !data.active;
+              box.classList.remove("hidden"); $("offcard").classList.remove("hidden"); $("bar").classList.remove("hidden");
+            }
+
+            function collect() {
+              var out = { active: "", slots: {}, updated: Date.now() };
+              document.querySelectorAll("#slots section").forEach(function (card) {
+                var s = {};
+                card.querySelectorAll("input[data-key]").forEach(function (i) { s[i.dataset.key] = i.value.trim(); });
+                out.slots[card.dataset.id] = s;
+              });
+              var chosen = document.querySelector("input[name=active]:checked");
+              out.active = chosen ? chosen.value : "";
+              // an empty slot cannot be the one in use
+              var a = out.slots[out.active];
+              if (!a || !(a.server || a.url)) out.active = "";
+              return out;
+            }
+
+            function pin() { return $("code").value.trim(); }
+
+            function load() {
+              if (!pin()) { say("Enter the PIN shown on the TV.", "err"); return; }
+              say("Loading...");
+              fetch(address(), { cache: "no-store", headers: { "X-Pin": pin() } }).then(function (r) {
+                if (r.status === 401) throw new Error("Wrong PIN");
+                if (!r.ok) throw new Error("HTTP " + r.status);
+                return r.json();
+              }).then(function (j) {
+                data = { active: (j && j.active) || "", slots: (j && j.slots) || {} };
+                render();
+                say("Connected.", "ok");
+              }).catch(function (e) { say("Could not load: " + e.message, "err"); });
+            }
+
+            function save() {
+              var body = collect();
+              say("Saving...");
+              fetch(address(), { method: "POST", headers: { "Content-Type": "application/json", "X-Pin": pin() }, body: JSON.stringify(body) })
+                .then(function (r) {
+                  if (r.status === 401) throw new Error("Wrong PIN");
+                  if (!r.ok) throw new Error("HTTP " + r.status);
+                  return r.json();
+                })
+                .then(function () {
+                  data = { active: body.active, slots: body.slots }; render();
+                  say("Saved. The TV is updated.", "ok");
+                }).catch(function (e) { say("Could not save: " + e.message, "err"); });
+            }
+
+            $("load").onclick = load; $("reload").onclick = load; $("save").onclick = save;
+            $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") load(); });
+          })();
+          </script>
+          </body>
+          </html>
+
           EOF_FILE
       - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
