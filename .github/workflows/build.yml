@@ -30,13 +30,21 @@ jobs:
           plugins { id 'com.android.application' }
           android {
               namespace 'com.example.iptv'
+              signingConfigs {
+                  release {
+                      storeFile file('release.keystore')
+                      storePassword 'iptvplayer'
+                      keyAlias 'iptv'
+                      keyPassword 'iptvplayer'
+                  }
+              }
               compileSdk 34
               defaultConfig {
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 15
-                  versionName "3.8"
+                  versionCode 16
+                  versionName "3.9"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -44,7 +52,7 @@ jobs:
                       minifyEnabled true
                       shrinkResources true
                       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
-                      signingConfig signingConfigs.debug
+                      signingConfig signingConfigs.release
                   }
               }
               lint { checkReleaseBuilds false }
@@ -174,14 +182,15 @@ jobs:
               private Rows itemRows;
               private boolean opened;
               private TextView title, status;
-              // two Xtream slots and two M3U slots, all kept on the device
-              private static final String[] SLOT_NAMES = { "Xtream 1", "Xtream 2", "M3U 1", "M3U 2" };
-              private static final String[] SLOT_IDS = { "x1", "x2", "m1", "m2" };
-              private final EditText[] xServer = new EditText[2], xUser = new EditText[2], xPass = new EditText[2];
-              private final EditText[] mUrl = new EditText[2];
-              private final TextView[] slotTitle = new TextView[4];
+              // any number of Xtream (x1, x2, ...) and M3U (m1, m2, ...) slots, all kept on the device
+              private final List<String> slotIds = new ArrayList<>();
+              private final Map<String, EditText[]> slotFields = new HashMap<>();
+              private final Map<String, TextView> slotTitles = new HashMap<>();
+              private final Map<String, View> slotViews = new HashMap<>();
+              private LinearLayout slotsBox;
+
               private ValueAnimator railAnim;
-              private int pendingSlot;
+              private String pendingSlot = "";
               private EditText syncUrlBox, syncCodeBox;
               private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
               private boolean applyingRemote;
@@ -216,6 +225,7 @@ jobs:
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   prefs = getPreferences(MODE_PRIVATE);
                   migrateOldLogin();
+                  loadSlotIds();
                   server = prefs.getString("server", "");
                   user = prefs.getString("user", "");
                   pass = prefs.getString("pass", "");
@@ -332,40 +342,19 @@ jobs:
                   LinearLayout form = new LinearLayout(this);
                   form.setOrientation(LinearLayout.VERTICAL);
                   form.setPadding(dp(4), 0, dp(4), dp(24));
-                  for (int i = 0; i < 4; i++) {
-                      final int slot = i;
-                      String id = SLOT_IDS[i];
-                      TextView head = text(17);
-                      head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                      head.setPadding(dp(4), dp(14), 0, dp(4));
-                      form.addView(head);
-                      slotTitle[i] = head;
-                      LinearLayout buttons = new LinearLayout(this);
-                      if (i < 2) {
-                          xServer[i] = field(form, "Server URL (http://example.com:8080)",
-                                  prefs.getString(id + "_server", ""), InputType.TYPE_TEXT_VARIATION_URI);
-                          xUser[i] = field(form, "Username", prefs.getString(id + "_user", ""),
-                                  InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-                          xPass[i] = field(form, "Password", prefs.getString(id + "_pass", ""),
-                                  InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                          Button use = button("Save & Use");
-                          use.setOnClickListener(v -> useXtream(slot));
-                          buttons.addView(use, weighted());
-                      } else {
-                          mUrl[i - 2] = field(form, "M3U playlist URL", prefs.getString(id + "_url", ""),
-                                  InputType.TYPE_TEXT_VARIATION_URI);
-                          Button use = button("Save & Use");
-                          use.setOnClickListener(v -> useM3uSlot(slot - 2));
-                          buttons.addView(use, weighted());
-                          Button file = button("Open file");
-                          file.setOnClickListener(v -> pickFile(slot - 2));
-                          buttons.addView(file, weighted());
-                      }
-                      Button clear = button("Clear");
-                      clear.setOnClickListener(v -> clearSlot(slot));
-                      buttons.addView(clear, weighted());
-                      form.addView(buttons);
-                  }
+                  slotsBox = new LinearLayout(this);
+                  slotsBox.setOrientation(LinearLayout.VERTICAL);
+                  form.addView(slotsBox);
+                  for (String sid : slotIds) addSlotView(sid);
+                  LinearLayout addRow = new LinearLayout(this);
+                  Button addX = button("+ Add Xtream");
+                  addX.setOnClickListener(v -> addSlot('x'));
+                  addRow.addView(addX, weighted());
+                  Button addM = button("+ Add M3U");
+                  addM.setOnClickListener(v -> addSlot('m'));
+                  addRow.addView(addM, weighted());
+                  form.addView(addRow);
+
                   TextView toolsHead = text(16);
                   toolsHead.setText("Backup and tools");
                   toolsHead.setPadding(dp(4), dp(18), 0, dp(4));
@@ -652,15 +641,133 @@ jobs:
                   e.apply();
               }
 
+              private static boolean isXtream(String id) { return id.startsWith("x"); }
+
+              private static boolean validSlotId(String id) { return id.matches("[xm][0-9]{1,4}"); }
+
+              private static int slotNumber(String id) {
+                  try { return Integer.parseInt(id.substring(1)); } catch (Exception e) { return 0; }
+              }
+
+              private static String slotName(String id) { return (isXtream(id) ? "Xtream " : "M3U ") + slotNumber(id); }
+
+              private boolean slotSaved(String id) {
+                  return isXtream(id) ? !prefs.getString(id + "_server", "").isEmpty()
+                          : !prefs.getString(id + "_url", "").isEmpty();
+              }
+
+              private void sortSlotIds() {
+                  Collections.sort(slotIds, (a, b) -> {
+                      if (isXtream(a) != isXtream(b)) return isXtream(a) ? -1 : 1;
+                      return slotNumber(a) - slotNumber(b);
+                  });
+              }
+
+              private void saveSlotIds() { prefs.edit().putString("slot_list", TextUtils.join(",", slotIds)).apply(); }
+
+              // The sync thread also needs the slot list, so it is read from the saved settings.
+              private List<String> savedSlotIds() {
+                  List<String> out = new ArrayList<>();
+                  for (String id : prefs.getString("slot_list", "").split(",")) {
+                      id = id.trim();
+                      if (validSlotId(id) && !out.contains(id)) out.add(id);
+                  }
+                  return out;
+              }
+
+              private void loadSlotIds() {
+                  slotIds.clear();
+                  if (!prefs.contains("slot_list")) {
+                      // first start of this version: keep the slots older versions had
+                      slotIds.add("x1");
+                      if (slotSaved("x2")) slotIds.add("x2");
+                      slotIds.add("m1");
+                      if (slotSaved("m2")) slotIds.add("m2");
+                      saveSlotIds();
+                      return;
+                  }
+                  slotIds.addAll(savedSlotIds());
+                  sortSlotIds();
+              }
+
+              private void addSlotView(String id) {
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  TextView head = text(17);
+                  head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  head.setPadding(dp(4), dp(14), 0, dp(4));
+                  box.addView(head);
+                  LinearLayout buttons = new LinearLayout(this);
+                  EditText[] fields;
+                  if (isXtream(id)) {
+                      fields = new EditText[3];
+                      fields[0] = field(box, "Server URL (http://example.com:8080)",
+                              prefs.getString(id + "_server", ""), InputType.TYPE_TEXT_VARIATION_URI);
+                      fields[1] = field(box, "Username", prefs.getString(id + "_user", ""),
+                              InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                      fields[2] = field(box, "Password", prefs.getString(id + "_pass", ""),
+                              InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                      Button use = button("Save & Use");
+                      use.setOnClickListener(v -> useXtream(id));
+                      buttons.addView(use, weighted());
+                  } else {
+                      fields = new EditText[1];
+                      fields[0] = field(box, "M3U playlist URL", prefs.getString(id + "_url", ""),
+                              InputType.TYPE_TEXT_VARIATION_URI);
+                      Button use = button("Save & Use");
+                      use.setOnClickListener(v -> useM3uSlot(id));
+                      buttons.addView(use, weighted());
+                      Button file = button("Open file");
+                      file.setOnClickListener(v -> pickFile(id));
+                      buttons.addView(file, weighted());
+                  }
+                  Button remove = button("Remove");
+                  remove.setOnClickListener(v -> removeSlot(id));
+                  buttons.addView(remove, weighted());
+                  box.addView(buttons);
+                  int at = slotIds.indexOf(id);
+                  if (at < 0 || at > slotsBox.getChildCount()) at = slotsBox.getChildCount();
+                  slotsBox.addView(box, at);
+                  slotFields.put(id, fields);
+                  slotTitles.put(id, head);
+                  slotViews.put(id, box);
+              }
+
+              private void rebuildSlotViews() {
+                  slotsBox.removeAllViews();
+                  slotFields.clear();
+                  slotTitles.clear();
+                  slotViews.clear();
+                  for (String id : slotIds) addSlotView(id);
+                  updateSlotLabels();
+              }
+
+              private void addSlot(char type) {
+                  int next = 1;
+                  for (String id : slotIds) if (id.charAt(0) == type) next = Math.max(next, slotNumber(id) + 1);
+                  if (next > 9999) {
+                      toast("Too many playlists");
+                      return;
+                  }
+                  String id = String.valueOf(type) + next;
+                  slotIds.add(id);
+                  sortSlotIds();
+                  saveSlotIds();
+                  addSlotView(id);
+                  updateSlotLabels();
+                  pushSync();
+                  slotFields.get(id)[0].requestFocus();
+                  toast(slotName(id) + " added");
+              }
+
               private void updateSlotLabels() {
                   String active = prefs.getString("active", "");
-                  for (int i = 0; i < 4; i++) {
-                      String id = SLOT_IDS[i];
-                      boolean saved = i < 2 ? !prefs.getString(id + "_server", "").isEmpty()
-                              : !prefs.getString(id + "_url", "").isEmpty();
+                  for (String id : slotIds) {
+                      TextView head = slotTitles.get(id);
+                      if (head == null) continue;
                       boolean on = id.equals(active);
-                      slotTitle[i].setText(SLOT_NAMES[i] + (on ? "   \u25CF Active" : saved ? "   (saved)" : ""));
-                      slotTitle[i].setTextColor(on ? ACCENT : 0xFFFFFFFF);
+                      head.setText(slotName(id) + (on ? "   \u25CF Active" : slotSaved(id) ? "   (saved)" : ""));
+                      head.setTextColor(on ? ACCENT : 0xFFFFFFFF);
                   }
               }
 
@@ -673,18 +780,19 @@ jobs:
                   tabs[LIVE].requestFocus();
               }
 
-              private void useXtream(int n) {
-                  String address = xServer[n].getText().toString().trim();
-                  String name = xUser[n].getText().toString().trim();
-                  String word = xPass[n].getText().toString().trim();
+              private void useXtream(String id) {
+                  EditText[] f = slotFields.get(id);
+                  if (f == null) return;
+                  String address = f[0].getText().toString().trim();
+                  String name = f[1].getText().toString().trim();
+                  String word = f[2].getText().toString().trim();
                   if (address.isEmpty() || name.isEmpty() || word.isEmpty()) {
                       toast("Fill in all three fields");
                       return;
                   }
                   if (!address.contains("://")) address = "http://" + address;
                   while (address.endsWith("/")) address = address.substring(0, address.length() - 1);
-                  xServer[n].setText(address);
-                  String id = SLOT_IDS[n];
+                  f[0].setText(address);
                   server = address;
                   user = name;
                   pass = word;
@@ -696,18 +804,21 @@ jobs:
                   afterSwitch();
               }
 
-              private void useM3uSlot(int n) {
-                  saveM3u(n, mUrl[n].getText().toString().trim());
+              private void useM3uSlot(String id) {
+                  EditText[] f = slotFields.get(id);
+                  if (f == null) return;
+                  saveM3u(id, f[0].getText().toString().trim());
               }
 
-              private void saveM3u(int n, String address) {
+              private void saveM3u(String id, String address) {
+                  EditText[] f = slotFields.get(id);
+                  if (f == null) return;
                   if (address.isEmpty()) {
                       toast("Enter a playlist URL");
                       return;
                   }
                   if (!address.contains("://")) address = "http://" + address;
-                  mUrl[n].setText(address);
-                  String id = SLOT_IDS[n + 2];
+                  f[0].setText(address);
                   m3u = address;
                   server = user = pass = "";
                   prefs.edit().putString(id + "_url", address).putString("m3u", address)
@@ -715,25 +826,22 @@ jobs:
                   afterSwitch();
               }
 
-              private void clearSlot(int slot) {
-                  String id = SLOT_IDS[slot];
-                  SharedPreferences.Editor e = prefs.edit();
-                  if (slot < 2) {
-                      e.remove(id + "_server").remove(id + "_user").remove(id + "_pass");
-                      xServer[slot].setText("");
-                      xUser[slot].setText("");
-                      xPass[slot].setText("");
-                  } else {
-                      e.remove(id + "_url");
-                      mUrl[slot - 2].setText("");
-                  }
-                  e.apply();
-                  if (id.equals(prefs.getString("active", ""))) logout();
+              // Removes the whole slot and its saved login.
+              private void removeSlot(String id) {
+                  boolean wasActive = id.equals(prefs.getString("active", ""));
+                  prefs.edit().remove(id + "_server").remove(id + "_user").remove(id + "_pass").remove(id + "_url").apply();
+                  slotIds.remove(id);
+                  saveSlotIds();
+                  View v = slotViews.remove(id);
+                  if (v != null) slotsBox.removeView(v);
+                  slotFields.remove(id);
+                  slotTitles.remove(id);
+                  if (wasActive) logout();
                   else {
-                  updateSlotLabels();
-                  pushSync();
+                      updateSlotLabels();
+                      pushSync();
                   }
-                  toast(SLOT_NAMES[slot] + " cleared");
+                  toast(slotName(id) + " removed");
               }
 
               // Logging out stops using the account but keeps every saved slot.
@@ -832,12 +940,8 @@ jobs:
                       user = prefs.getString("user", "");
                       pass = prefs.getString("pass", "");
                       m3u = prefs.getString("m3u", "");
-                      for (int i = 0; i < 2; i++) {
-                          xServer[i].setText(prefs.getString(SLOT_IDS[i] + "_server", ""));
-                          xUser[i].setText(prefs.getString(SLOT_IDS[i] + "_user", ""));
-                          xPass[i].setText(prefs.getString(SLOT_IDS[i] + "_pass", ""));
-                          mUrl[i].setText(prefs.getString(SLOT_IDS[i + 2] + "_url", ""));
-                      }
+                      loadSlotIds();
+                      rebuildSlotViews();
                       pushSync();
                       toast("Backup restored");
                       if (hasSource()) afterSwitch();
@@ -925,8 +1029,8 @@ jobs:
                   cache.evictAll();
               }
 
-              private void pickFile(int n) {
-                  pendingSlot = n;
+              private void pickFile(String id) {
+                  pendingSlot = id;
                   Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                   intent.addCategory(Intent.CATEGORY_OPENABLE);
                   intent.setType("*/*");
@@ -1823,10 +1927,10 @@ jobs:
 
               private JSONObject collectSlots() throws Exception {
                   JSONObject slots = new JSONObject();
-                  for (int i = 0; i < 4; i++) {
-                      String id = SLOT_IDS[i];
+                  List<String> ids = savedSlotIds();
+                  for (String id : ids) {
                       JSONObject s = new JSONObject();
-                      if (i < 2) {
+                      if (isXtream(id)) {
                           s.put("server", prefs.getString(id + "_server", ""));
                           s.put("user", prefs.getString(id + "_user", ""));
                           s.put("pass", prefs.getString(id + "_pass", ""));
@@ -1837,6 +1941,7 @@ jobs:
                   }
                   JSONObject o = new JSONObject();
                   o.put("active", prefs.getString("active", ""));
+                  o.put("list", TextUtils.join(",", ids));
                   o.put("slots", slots);
                   return o;
               }
@@ -1914,15 +2019,35 @@ jobs:
                   try {
                       String oldKey = server + "|" + user + "|" + pass + "|" + m3u;
                       JSONObject slots = o.optJSONObject("slots");
-                      if (slots == null) slots = new JSONObject();
+                      boolean known = o.has("list") || slots != null;
                       String active = o.optString("active", "");
                       String s2 = "", u2 = "", p2 = "", m2 = "";
+                      List<String> remoteIds = new ArrayList<>();
+                      if (!known) {
+                          remoteIds.addAll(slotIds);
+                      } else if (o.has("list")) {
+                          for (String id : o.optString("list", "").split(",")) {
+                              id = id.trim();
+                              if (validSlotId(id) && !remoteIds.contains(id)) remoteIds.add(id);
+                          }
+                      } else {
+                          for (Iterator<String> it = slots.keys(); it.hasNext();) {
+                              String id = it.next();
+                              if (validSlotId(id) && !remoteIds.contains(id)) remoteIds.add(id);
+                          }
+                      }
                       SharedPreferences.Editor e = prefs.edit();
-                      for (int i = 0; i < 4; i++) {
-                          String id = SLOT_IDS[i];
-                          JSONObject s = slots.optJSONObject(id);
+                      // slots removed on the phone are removed here too
+                      for (String id : new ArrayList<>(slotIds)) {
+                          if (!remoteIds.contains(id)) {
+                              e.remove(id + "_server").remove(id + "_user").remove(id + "_pass").remove(id + "_url");
+                          }
+                      }
+                      for (String id : remoteIds) {
+                          if (!known) continue;
+                          JSONObject s = slots == null ? null : slots.optJSONObject(id);
                           if (s == null) s = new JSONObject();
-                          if (i < 2) {
+                          if (isXtream(id)) {
                               String a = s.optString("server", ""), b = s.optString("user", ""), c = s.optString("pass", "");
                               e.putString(id + "_server", a).putString(id + "_user", b).putString(id + "_pass", c);
                               if (id.equals(active)) {
@@ -1937,18 +2062,20 @@ jobs:
                           }
                       }
                       if (s2.isEmpty() && m2.isEmpty()) active = "";
+                      Collections.sort(remoteIds, (x, y) -> {
+                          if (isXtream(x) != isXtream(y)) return isXtream(x) ? -1 : 1;
+                          return slotNumber(x) - slotNumber(y);
+                      });
+                      e.putString("slot_list", TextUtils.join(",", remoteIds));
                       e.putString("active", active).putString("server", s2).putString("user", u2)
                               .putString("pass", p2).putString("m3u", m2).putLong("sync_stamp", stamp).commit();
                       server = s2;
                       user = u2;
                       pass = p2;
                       m3u = m2;
-                      for (int i = 0; i < 2; i++) {
-                          xServer[i].setText(prefs.getString(SLOT_IDS[i] + "_server", ""));
-                          xUser[i].setText(prefs.getString(SLOT_IDS[i] + "_user", ""));
-                          xPass[i].setText(prefs.getString(SLOT_IDS[i] + "_pass", ""));
-                          mUrl[i].setText(prefs.getString(SLOT_IDS[i + 2] + "_url", ""));
-                      }
+                      slotIds.clear();
+                      slotIds.addAll(remoteIds);
+                      rebuildSlotViews();
                       updateSlotLabels();
                       if (!oldKey.equals(server + "|" + user + "|" + pass + "|" + m3u)) {
                           if (hasSource()) afterSwitch();
@@ -2905,12 +3032,17 @@ jobs:
           <script>
           (function () {
             "use strict";
-            var SLOTS = [
-              { id: "x1", name: "Xtream 1", kind: "xtream" },
-              { id: "x2", name: "Xtream 2", kind: "xtream" },
-              { id: "m1", name: "M3U 1", kind: "m3u" },
-              { id: "m2", name: "M3U 2", kind: "m3u" }
-            ];
+            var order = [];
+            function kindOf(id) { return id.charAt(0) === "x" ? "xtream" : "m3u"; }
+            function numOf(id) { return parseInt(id.slice(1), 10) || 0; }
+            function nameOf(id) { return (kindOf(id) === "xtream" ? "Xtream " : "M3U ") + numOf(id); }
+            function sortOrder() {
+              order.sort(function (a, b) {
+                if (kindOf(a) !== kindOf(b)) return kindOf(a) === "xtream" ? -1 : 1;
+                return numOf(a) - numOf(b);
+              });
+            }
+
             var $ = function (id) { return document.getElementById(id); };
             var data = { active: "", slots: {} };
 
@@ -2923,7 +3055,8 @@ jobs:
 
             function render() {
               var box = $("slots"); box.innerHTML = "";
-              SLOTS.forEach(function (slot) {
+              order.forEach(function (id) {
+                var slot = { id: id, name: nameOf(id), kind: kindOf(id) };
                 var s = data.slots[slot.id] || {};
                 var card = document.createElement("section");
                 card.className = "card" + (data.active === slot.id ? " active" : "");
@@ -2947,26 +3080,42 @@ jobs:
                 radio.checked = data.active === slot.id;
                 r.appendChild(radio); r.appendChild(document.createTextNode("Use this one on the TV"));
                 row.appendChild(r);
-                var clear = document.createElement("button"); clear.className = "danger"; clear.textContent = "Clear";
+                var clear = document.createElement("button"); clear.className = "danger"; clear.textContent = "Remove";
                 clear.onclick = function () {
-                  card.querySelectorAll("input[data-key]").forEach(function (x) { x.value = ""; });
-                  if (radio.checked) $("a_none").checked = true;
+                  var cur = collect(); data.slots = cur.slots; data.active = cur.active === id ? "" : cur.active;
+                  delete data.slots[id];
+                  order = order.filter(function (x) { return x !== id; });
+                  render();
                 };
                 row.appendChild(clear);
                 card.appendChild(row);
                 box.appendChild(card);
               });
+              var add = document.createElement("div"); add.className = "row";
+              [["+ Add Xtream", "x"], ["+ Add M3U", "m"]].forEach(function (t) {
+                var nb = document.createElement("button"); nb.textContent = t[0];
+                nb.onclick = function () {
+                  var cur = collect(); data.slots = cur.slots; data.active = cur.active;
+                  var n = 0; order.forEach(function (x) { if (x.charAt(0) === t[1]) n = Math.max(n, numOf(x)); });
+                  var nid = t[1] + (n + 1);
+                  order.push(nid); sortOrder(); data.slots[nid] = {}; render();
+                };
+                add.appendChild(nb);
+              });
+              box.appendChild(add);
               $("a_none").checked = !data.active;
               box.classList.remove("hidden"); $("offcard").classList.remove("hidden"); $("bar").classList.remove("hidden");
             }
 
             function collect() {
-              var out = { active: "", slots: {}, updated: Date.now() };
+              var out = { active: "", list: "", slots: {}, updated: Date.now() };
+              var ids = [];
               document.querySelectorAll("#slots section").forEach(function (card) {
                 var s = {};
                 card.querySelectorAll("input[data-key]").forEach(function (i) { s[i.dataset.key] = i.value.trim(); });
-                out.slots[card.dataset.id] = s;
+                out.slots[card.dataset.id] = s; ids.push(card.dataset.id);
               });
+              out.list = ids.join(",");
               var chosen = document.querySelector("input[name=active]:checked");
               out.active = chosen ? chosen.value : "";
               // an empty slot cannot be the one in use
@@ -2986,6 +3135,9 @@ jobs:
                 return r.json();
               }).then(function (j) {
                 data = { active: (j && j.active) || "", slots: (j && j.slots) || {} };
+                var lst = (j && typeof j.list === "string") ? j.list : null;
+                order = (lst !== null ? lst.split(",") : Object.keys(data.slots)).filter(function (x) { return /^[xm][0-9]+$/.test(x); });
+                sortOrder();
                 render();
                 say("Connected.", "ok");
               }).catch(function (e) { say("Could not load: " + e.message, "err"); });
@@ -3014,6 +3166,10 @@ jobs:
           </html>
 
           EOF_FILE
+      - name: Create fixed signing key
+        run: |
+          mkdir -p app
+          echo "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" | base64 -d > app/release.keystore
       - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
         with:
