@@ -17,7 +17,7 @@ jobs:
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           rootProject.name = "IPTVPlayer"
-          include ':app'
+          include ':app', ':remote'
           EOF_FILE
           cat > build.gradle <<'EOF_FILE'
           plugins { id 'com.android.application' version '8.5.2' apply false }
@@ -43,8 +43,8 @@ jobs:
                   applicationId "com.example.iptv"
                   minSdk 23
                   targetSdk 34
-                  versionCode 16
-                  versionName "3.9"
+                  versionCode 19
+                  versionName "4.0"
                   resourceConfigurations += ['en']
               }
               buildTypes {
@@ -188,20 +188,13 @@ jobs:
               private final Map<String, TextView> slotTitles = new HashMap<>();
               private final Map<String, View> slotViews = new HashMap<>();
               private LinearLayout slotsBox;
+              private TextView activeBanner;
 
               private ValueAnimator railAnim;
               private String pendingSlot = "";
-              private EditText syncUrlBox, syncCodeBox;
-              private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+                            private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
               private boolean applyingRemote;
-              private final Runnable poll = new Runnable() {
-                  @Override public void run() {
-                      if (syncReady()) pullSync(false);
-                      ui.postDelayed(this, 45000);
-                  }
-              };
-
-              private static final int PICK_FILE = 1, BACKUP_FILE = 2, RESTORE_FILE = 3;
+                            private static final int PICK_FILE = 1, BACKUP_FILE = 2, RESTORE_FILE = 3;
               private static final String FAVORITES = "*favorites*";
               private static final String RECENT = "*recent*";
 
@@ -342,9 +335,17 @@ jobs:
                   LinearLayout form = new LinearLayout(this);
                   form.setOrientation(LinearLayout.VERTICAL);
                   form.setPadding(dp(4), 0, dp(4), dp(24));
+                  activeBanner = text(15);
+                  activeBanner.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  activeBanner.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  activeBanner.setBackground(shape(CARD2, BORDER, 1, 12));
+                  LinearLayout.LayoutParams bannerParams = new LinearLayout.LayoutParams(-1, -2);
+                  bannerParams.setMargins(0, dp(4), 0, dp(6));
+                  form.addView(activeBanner, bannerParams);
+                  LinearLayout listBody = section(form, "Playlists", true);
                   slotsBox = new LinearLayout(this);
                   slotsBox.setOrientation(LinearLayout.VERTICAL);
-                  form.addView(slotsBox);
+                  listBody.addView(slotsBox);
                   for (String sid : slotIds) addSlotView(sid);
                   LinearLayout addRow = new LinearLayout(this);
                   Button addX = button("+ Add Xtream");
@@ -353,27 +354,12 @@ jobs:
                   Button addM = button("+ Add M3U");
                   addM.setOnClickListener(v -> addSlot('m'));
                   addRow.addView(addM, weighted());
-                  form.addView(addRow);
+                  listBody.addView(addRow);
 
-                  TextView toolsHead = text(16);
-                  toolsHead.setText("Backup and tools");
-                  toolsHead.setPadding(dp(4), dp(18), 0, dp(4));
-                  form.addView(toolsHead);
-                  LinearLayout backupRow = new LinearLayout(this);
-                  Button backup = button("Backup to storage");
-                  backup.setOnClickListener(v -> startBackup());
-                  backupRow.addView(backup, weighted());
-                  Button restore = button("Restore backup");
-                  restore.setOnClickListener(v -> startRestore());
-                  backupRow.addView(restore, weighted());
-                  form.addView(backupRow);
-                  TextView phoneHead = text(17);
-                  phoneHead.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                  phoneHead.setText("Manage from phone (same Wi-Fi)");
-                  phoneHead.setPadding(dp(4), dp(18), 0, dp(2));
-                  form.addView(phoneHead);
-                  phonePinBox = field(form, "Phone PIN (4 to 8 digits)", loadPhonePin(), InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-                  Button phoneButton = button("Save PIN & show address");
+                  LinearLayout phoneBody = section(form, "Phone control (same Wi-Fi)", false);
+                  note(phoneBody, "Install IPTV Remote on your phone, open it, and type the number shown here. Both devices must be on the same Wi-Fi.");
+                  phonePinBox = field(phoneBody, "Number for your phone (4 to 8 digits)", loadPhonePin(), InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                  Button phoneButton = primaryButton("Show number for my phone");
                   phoneButton.setOnClickListener(v -> {
                       String pin = phonePinBox.getText().toString().trim();
                       if (!pin.matches("[0-9]{4,8}")) {
@@ -384,43 +370,35 @@ jobs:
                       phonePin = pin;
                       startPhoneServer(true);
                   });
-                  form.addView(phoneButton);
+                  phoneBody.addView(phoneButton);
                   phoneInfo = text(14);
                   phoneInfo.setTextColor(MUTED);
                   phoneInfo.setPadding(dp(4), dp(4), 0, dp(4));
-                  form.addView(phoneInfo);
+                  phoneBody.addView(phoneInfo);
                   refreshPhoneInfo();
-                  TextView cloudHead = text(17);
-                  cloudHead.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                  cloudHead.setText("Phone control from anywhere (optional cloud sync)");
-                  cloudHead.setPadding(dp(4), dp(18), 0, dp(2));
-                  form.addView(cloudHead);
-                  TextView cloudHelp = text(13);
-                  cloudHelp.setTextColor(MUTED);
-                  cloudHelp.setText("Enter the same database URL and code in controller.html on your phone to add or remove playlists from anywhere.");
-                  cloudHelp.setPadding(dp(4), 0, 0, dp(4));
-                  form.addView(cloudHelp);
-                  syncUrlBox = field(form, "Database URL (https://xxxx-default-rtdb.firebaseio.com)",
-                          prefs.getString("sync_url", ""), InputType.TYPE_TEXT_VARIATION_URI);
-                  syncCodeBox = field(form, "Sync code (keep it secret)", prefs.getString("sync_code", ""),
-                          InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-                  LinearLayout syncRow = new LinearLayout(this);
-                  Button syncSave = button("Save & Sync");
-                  syncSave.setOnClickListener(v -> saveSync());
-                  syncRow.addView(syncSave, weighted());
-                  Button syncNew = button("New code");
-                  syncNew.setOnClickListener(v -> {
-                      syncCodeBox.setText(newSyncCode());
-                      toast("Press Save & Sync to use the new code");
-                  });
-                  syncRow.addView(syncNew, weighted());
-                  form.addView(syncRow);
+
+                                    LinearLayout toolsBody = section(form, "Backup & tools", false);
+                  LinearLayout backupRow = new LinearLayout(this);
+                  Button backup = button("Backup to storage");
+                  backup.setOnClickListener(v -> startBackup());
+                  backupRow.addView(backup, weighted());
+                  Button restore = button("Restore backup");
+                  restore.setOnClickListener(v -> startRestore());
+                  backupRow.addView(restore, weighted());
+                  toolsBody.addView(backupRow);
                   Button hiddenButton = button("Hidden categories");
                   hiddenButton.setOnClickListener(v -> manageHidden());
-                  form.addView(hiddenButton);
+                  toolsBody.addView(hiddenButton);
                   Button logout = button("Logout (saved accounts are kept)");
                   logout.setOnClickListener(v -> logout());
-                  form.addView(logout);
+                  toolsBody.addView(logout);
+                  TextView about = text(12);
+                  about.setTextColor(MUTED);
+                  about.setGravity(Gravity.CENTER);
+                  about.setText("IPTV Player 4.0");
+                  about.setPadding(0, dp(18), 0, dp(4));
+                  form.addView(about);
+
                   updateSlotLabels();
                   settings = new ScrollView(this);
                   settings.addView(form);
@@ -564,6 +542,28 @@ jobs:
                   return b;
               }
 
+              private Button styled(String label, int fill, int textColor) {
+                  Button b = new Button(this);
+                  b.setText(label);
+                  b.setAllCaps(false);
+                  b.setTextColor(textColor);
+                  b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  StateListDrawable d = new StateListDrawable();
+                  d.addState(new int[] { android.R.attr.state_pressed }, ring());
+                  d.addState(new int[] { android.R.attr.state_focused }, ring());
+                  d.addState(new int[0], shape(fill, 0, 0, 10));
+                  b.setBackground(d);
+                  b.setPadding(dp(14), dp(10), dp(14), dp(10));
+                  return b;
+              }
+
+              private Button primaryButton(String label) { return styled(label, ACCENT, 0xFF04111F); }
+
+              private Button dangerButton(String label) {
+                  Button b = button(label);
+                  b.setTextColor(0xFFFF6B7A);
+                  return b;
+              }
               private ListView list() {
                   ListView l = new ListView(this);
                   l.setSelector(ring());
@@ -641,6 +641,36 @@ jobs:
                   e.apply();
               }
 
+              // A collapsible settings section: tap or press OK on the title to open or close it.
+              private LinearLayout section(LinearLayout form, String title, boolean open) {
+                  Button head = button("");
+                  head.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                  head.setTextSize(17);
+                  LinearLayout body = new LinearLayout(this);
+                  body.setOrientation(LinearLayout.VERTICAL);
+                  body.setPadding(dp(4), dp(4), dp(4), dp(8));
+                  body.setVisibility(open ? View.VISIBLE : View.GONE);
+                  head.setText((open ? "\u25BE  " : "\u25B8  ") + title);
+                  head.setOnClickListener(v -> {
+                      boolean show = body.getVisibility() != View.VISIBLE;
+                      body.setVisibility(show ? View.VISIBLE : View.GONE);
+                      head.setText((show ? "\u25BE  " : "\u25B8  ") + title);
+                  });
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                  lp.setMargins(0, dp(10), 0, dp(2));
+                  form.addView(head, lp);
+                  form.addView(body);
+                  return body;
+              }
+
+              private TextView note(LinearLayout parent, String message) {
+                  TextView t = text(13);
+                  t.setTextColor(MUTED);
+                  t.setText(message);
+                  t.setPadding(dp(4), 0, 0, dp(4));
+                  parent.addView(t);
+                  return t;
+              }
               private static boolean isXtream(String id) { return id.startsWith("x"); }
 
               private static boolean validSlotId(String id) { return id.matches("[xm][0-9]{1,4}"); }
@@ -693,9 +723,11 @@ jobs:
               private void addSlotView(String id) {
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackground(shape(CARD, BORDER, 1, 12));
+                  box.setPadding(dp(14), 0, dp(14), dp(12));
                   TextView head = text(17);
                   head.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                  head.setPadding(dp(4), dp(14), 0, dp(4));
+                  head.setPadding(dp(2), dp(12), 0, dp(4));
                   box.addView(head);
                   LinearLayout buttons = new LinearLayout(this);
                   EditText[] fields;
@@ -707,27 +739,29 @@ jobs:
                               InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
                       fields[2] = field(box, "Password", prefs.getString(id + "_pass", ""),
                               InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                      Button use = button("Save & Use");
+                      Button use = primaryButton("Save & Use");
                       use.setOnClickListener(v -> useXtream(id));
                       buttons.addView(use, weighted());
                   } else {
                       fields = new EditText[1];
                       fields[0] = field(box, "M3U playlist URL", prefs.getString(id + "_url", ""),
                               InputType.TYPE_TEXT_VARIATION_URI);
-                      Button use = button("Save & Use");
+                      Button use = primaryButton("Save & Use");
                       use.setOnClickListener(v -> useM3uSlot(id));
                       buttons.addView(use, weighted());
                       Button file = button("Open file");
                       file.setOnClickListener(v -> pickFile(id));
                       buttons.addView(file, weighted());
                   }
-                  Button remove = button("Remove");
+                  Button remove = dangerButton("Remove");
                   remove.setOnClickListener(v -> removeSlot(id));
                   buttons.addView(remove, weighted());
                   box.addView(buttons);
                   int at = slotIds.indexOf(id);
                   if (at < 0 || at > slotsBox.getChildCount()) at = slotsBox.getChildCount();
-                  slotsBox.addView(box, at);
+                  LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+                  cardParams.setMargins(0, dp(4), 0, dp(8));
+                  slotsBox.addView(box, at, cardParams);
                   slotFields.put(id, fields);
                   slotTitles.put(id, head);
                   slotViews.put(id, box);
@@ -755,7 +789,6 @@ jobs:
                   saveSlotIds();
                   addSlotView(id);
                   updateSlotLabels();
-                  pushSync();
                   slotFields.get(id)[0].requestFocus();
                   toast(slotName(id) + " added");
               }
@@ -768,11 +801,18 @@ jobs:
                       boolean on = id.equals(active);
                       head.setText(slotName(id) + (on ? "   \u25CF Active" : slotSaved(id) ? "   (saved)" : ""));
                       head.setTextColor(on ? ACCENT : 0xFFFFFFFF);
+                      View card = slotViews.get(id);
+                      if (card != null) card.setBackground(on ? shape(CARD, ACCENT, 2, 12) : shape(CARD, BORDER, 1, 12));
+                  }
+                  if (activeBanner != null) {
+                      boolean has = slotIds.contains(active);
+                      activeBanner.setText(has ? "\u25CF  Playing from " + slotName(active)
+                              : "No playlist is active. Fill one in below and press Save & Use.");
+                      activeBanner.setTextColor(has ? ACCENT : MUTED);
                   }
               }
 
               private void afterSwitch() {
-              pushSync();
                   clearData();
                   searchBox.setText("");
                   updateSlotLabels();
@@ -839,7 +879,6 @@ jobs:
                   if (wasActive) logout();
                   else {
                       updateSlotLabels();
-                      pushSync();
                   }
                   toast(slotName(id) + " removed");
               }
@@ -851,7 +890,6 @@ jobs:
                           .putString("active", "").apply();
                   clearData();
                   updateSlotLabels();
-                  pushSync();
                   toast("Logged out. Saved accounts are kept");
               }
 
@@ -942,7 +980,6 @@ jobs:
                       m3u = prefs.getString("m3u", "");
                       loadSlotIds();
                       rebuildSlotViews();
-                      pushSync();
                       toast("Backup restored");
                       if (hasSource()) afterSwitch();
                       else {
@@ -1759,27 +1796,45 @@ jobs:
                   runOnUiThread(this::refreshPhoneInfo);
               }
 
-              private String phoneAddressText() {
-                  String ip = localIp();
-                  if (ip.isEmpty()) return "No Wi-Fi or network was found. Connect this device to the same Wi-Fi as your phone.";
-                  return "On your phone (same Wi-Fi) open:\n\nhttp://" + ip + ":" + PHONE_PORT + "\n\nPIN: " + phonePin;
-              }
-
-              private void refreshPhoneInfo() {
+                            private void refreshPhoneInfo() {
                   if (phoneInfo == null) return;
                   boolean on = phoneServer != null && !phoneServer.isClosed();
                   String ip = localIp();
                   phoneInfo.setText(on && !ip.isEmpty()
-                          ? "On: http://" + ip + ":" + PHONE_PORT + "   PIN: " + phonePin
+                          ? "\u25CF On      Number: " + phonePin + "      (" + ip + ")"
                           : on ? "On, but no Wi-Fi was found" : "Phone control is off");
               }
 
               private void showPhoneInfo() {
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER_HORIZONTAL);
+                  box.setPadding(dp(24), dp(12), dp(24), dp(8));
+                  TextView step = text(15);
+                  step.setGravity(Gravity.CENTER);
+                  step.setText("Open the IPTV Remote app on your phone (same Wi-Fi) and type this number:");
+                  box.addView(step);
+                  TextView big = text(46);
+                  big.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  big.setTextColor(ACCENT);
+                  big.setGravity(Gravity.CENTER);
+                  big.setLetterSpacing(0.15f);
+                  big.setPadding(0, dp(14), 0, dp(14));
+                  big.setText(phonePin);
+                  box.addView(big);
+                  TextView small = text(12);
+                  small.setTextColor(MUTED);
+                  small.setGravity(Gravity.CENTER);
+                  String ip = localIp();
+                  small.setText(ip.isEmpty()
+                          ? "No Wi-Fi or network was found. Connect this device to the same Wi-Fi as your phone."
+                          : "No app? Open http://" + ip + ":" + PHONE_PORT + " in your phone's browser and type the same number.");
+                  box.addView(small);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
                   new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                          .setTitle("Manage from phone")
-                          .setMessage(phoneAddressText()
-                                  + "\n\nThe port and PIN never change. To keep the IP the same too, reserve a fixed IP for this device"
-                                  + " in your router (DHCP reservation) or set a static IP in its Wi-Fi settings.")
+                          .setTitle("Control from your phone")
+                          .setView(scroll)
                           .setPositiveButton("OK", null)
                           .setNegativeButton("Stop", (d, w) -> {
                               prefs.edit().putBoolean("phone_auto", false).apply();
@@ -1857,7 +1912,9 @@ jobs:
                       int q = path.indexOf('?');
                       if (q >= 0) path = path.substring(0, q);
                       OutputStream out = s.getOutputStream();
-                      if (path.equals("/") || path.equals("/index.html")) {
+                      if (path.equals("/ping")) {
+                          sendHttp(out, 200, "application/json", "{\"app\":\"iptv-player\"}".getBytes("UTF-8"));
+                      } else if (path.equals("/") || path.equals("/index.html")) {
                           byte[] page;
                           try (InputStream asset = getAssets().open("phone.html")) {
                               page = readAll(asset, 1024 * 1024);
@@ -1874,7 +1931,6 @@ jobs:
                               long stamp = System.currentTimeMillis();
                               runOnUiThread(() -> {
                                   applyRemote(o, stamp);
-                                  pushSync();
                               });
                               sendHttp(out, 200, "application/json", "{\"ok\":true}".getBytes("UTF-8"));
                           } else {
@@ -1888,44 +1944,7 @@ jobs:
                   }
               }
 
-              // ---- Cloud sync: playlists can be changed from a phone through a small online database ----
-              private boolean syncReady() {
-                  return prefs != null && !prefs.getString("sync_url", "").trim().isEmpty()
-                          && !prefs.getString("sync_code", "").trim().isEmpty();
-              }
-
-              private String syncAddress() {
-                  String base = prefs.getString("sync_url", "").trim();
-                  while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-                  return base + "/sync/" + prefs.getString("sync_code", "").trim() + ".json";
-              }
-
-              private String newSyncCode() {
-                  String letters = "abcdefghjkmnpqrstuvwxyz23456789";
-                  java.security.SecureRandom random = new java.security.SecureRandom();
-                  StringBuilder b = new StringBuilder();
-                  for (int i = 0; i < 16; i++) b.append(letters.charAt(random.nextInt(letters.length())));
-                  return b.toString();
-              }
-
-              private void saveSync() {
-                  String url = syncUrlBox.getText().toString().trim();
-                  String code = syncCodeBox.getText().toString().trim();
-                  if (url.isEmpty()) {
-                      prefs.edit().remove("sync_url").apply();
-                      toast("Cloud sync is off");
-                      return;
-                  }
-                  if (!url.contains("://")) url = "https://" + url;
-                  if (code.isEmpty()) code = newSyncCode();
-                  syncUrlBox.setText(url);
-                  syncCodeBox.setText(code);
-                  prefs.edit().putString("sync_url", url).putString("sync_code", code).putLong("sync_stamp", -1).apply();
-                  toast("Syncing...");
-                  pullSync(true);
-              }
-
-              private JSONObject collectSlots() throws Exception {
+                            private JSONObject collectSlots() throws Exception {
                   JSONObject slots = new JSONObject();
                   List<String> ids = savedSlotIds();
                   for (String id : ids) {
@@ -1946,75 +1965,7 @@ jobs:
                   return o;
               }
 
-              // Sends the saved playlists to the cloud so the phone page sees them.
-              private void pushSync() {
-                  if (applyingRemote || !syncReady()) return;
-                  final String address = syncAddress();
-                  network.execute(() -> {
-                      try {
-                          JSONObject o = collectSlots();
-                          long now = System.currentTimeMillis();
-                          o.put("updated", now);
-                          HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
-                          c.setRequestMethod("PUT");
-                          c.setConnectTimeout(8000);
-                          c.setReadTimeout(8000);
-                          c.setDoOutput(true);
-                          c.setRequestProperty("Content-Type", "application/json");
-                          try (OutputStream out = c.getOutputStream()) {
-                              out.write(o.toString().getBytes("UTF-8"));
-                          }
-                          int status = c.getResponseCode();
-                          c.disconnect();
-                          if (status / 100 == 2) prefs.edit().putLong("sync_stamp", now).apply();
-                          else runOnUiThread(() -> toast("Cloud sync failed (" + status + ")"));
-                      } catch (Exception e) {
-                          runOnUiThread(() -> toast("Cloud sync failed. No connection"));
-                      }
-                  });
-              }
-
-              // Reads the cloud copy. If the phone changed it, the changes are applied here.
-              private void pullSync(boolean manual) {
-                  if (!syncReady()) return;
-                  final String address = syncAddress();
-                  network.execute(() -> {
-                      try {
-                          HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
-                          c.setConnectTimeout(8000);
-                          c.setReadTimeout(8000);
-                          int status = c.getResponseCode();
-                          if (status / 100 != 2) {
-                              c.disconnect();
-                              if (manual) runOnUiThread(() -> toast("Sync failed. Check the database URL and rules (" + status + ")"));
-                              return;
-                          }
-                          byte[] bytes;
-                          try (InputStream in = c.getInputStream()) {
-                              bytes = readAll(in, 1024 * 1024);
-                          } finally {
-                              c.disconnect();
-                          }
-                          String text = new String(bytes, "UTF-8").trim();
-                          if (text.isEmpty() || text.equals("null")) {
-                              pushSync();
-                              if (manual) runOnUiThread(() -> toast("Cloud sync is on"));
-                              return;
-                          }
-                          JSONObject o = new JSONObject(text);
-                          long stamp = o.optLong("updated", 0);
-                          if (stamp == prefs.getLong("sync_stamp", -1)) {
-                              if (manual) runOnUiThread(() -> toast("Already up to date"));
-                              return;
-                          }
-                          runOnUiThread(() -> applyRemote(o, stamp));
-                      } catch (Exception e) {
-                          if (manual) runOnUiThread(() -> toast("Sync failed. No connection or wrong URL"));
-                      }
-                  });
-              }
-
-              private void applyRemote(JSONObject o, long stamp) {
+                            private void applyRemote(JSONObject o, long stamp) {
                   applyingRemote = true;
                   try {
                       String oldKey = server + "|" + user + "|" + pass + "|" + m3u;
@@ -2068,7 +2019,7 @@ jobs:
                       });
                       e.putString("slot_list", TextUtils.join(",", remoteIds));
                       e.putString("active", active).putString("server", s2).putString("user", u2)
-                              .putString("pass", p2).putString("m3u", m2).putLong("sync_stamp", stamp).commit();
+                              .putString("pass", p2).putString("m3u", m2).commit();
                       server = s2;
                       user = u2;
                       pass = p2;
@@ -2083,7 +2034,7 @@ jobs:
                           toast("Playlists updated from your phone");
                       }
                   } catch (Exception ignored) {
-                      // a broken cloud copy is ignored
+                      // a broken request from the phone is ignored
                   } finally {
                       applyingRemote = false;
                   }
@@ -2091,15 +2042,12 @@ jobs:
 
               @Override protected void onResume() {
                   super.onResume();
-                  ui.removeCallbacks(poll);
-                  ui.postDelayed(poll, 1500);
                   // phone control starts by itself, so the address works whenever the app is open
                   if (prefs != null && screen != null && prefs.getBoolean("phone_auto", true)) startPhoneServer(false);
               }
 
               @Override protected void onPause() {
                   super.onPause();
-                  ui.removeCallbacks(poll);
               }
 
               // If the app crashed last time, the error is shown on screen first so it can be copied or photographed.
@@ -2970,28 +2918,30 @@ jobs:
           <meta name="viewport" content="width=device-width, initial-scale=1">
           <title>IPTV Playlist Control</title>
           <style>
-            :root { --bg:#0b0d12; --panel:#12151c; --card:#171b24; --line:#2a3142; --text:#eef1f7; --muted:#8a93a6; --accent:#3da5ff; --red:#ff4d5e; --ok:#3ddc97; }
-            * { box-sizing: border-box; }
-            body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
-            main { max-width:640px; margin:0 auto; padding:16px 16px 96px; }
-            h1 { font-size:22px; margin:8px 0 4px; }
-            p.sub { color:var(--muted); margin:0 0 16px; font-size:14px; }
-            .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:14px; }
-            .card.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
-            h2 { font-size:16px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
-            .badge { font-size:12px; background:var(--accent); color:#04111f; border-radius:999px; padding:2px 8px; font-weight:600; }
-            label { display:block; color:var(--muted); font-size:13px; margin:8px 0 4px; }
-            input[type=text], input[type=url], input[type=password] { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:11px 12px; font-size:16px; }
+            :root { --bg:#0b0d12; --panel:#12151c; --card:#171b24; --line:#2a3142; --text:#eef1f7; --muted:#8a93a6; --accent:#3da5ff; --red:#ff6b7a; --ok:#3ddc97; }
+            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+            body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+            main { max-width:640px; margin:0 auto; padding:20px 16px 130px; }
+            h1 { font-size:26px; margin:6px 0 4px; letter-spacing:-.3px; }
+            p.sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+            .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; transition:border-color .2s, box-shadow .2s; }
+            .card.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset, 0 6px 24px rgba(61,165,255,.14); }
+            h2 { font-size:17px; margin:0 0 6px; display:flex; align-items:center; gap:8px; }
+            .badge { font-size:12px; background:var(--accent); color:#04111f; border-radius:999px; padding:2px 10px; font-weight:700; }
+            label { display:block; color:var(--muted); font-size:13px; margin:10px 0 5px; }
+            input[type=text], input[type=url], input[type=password] { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:12px; padding:13px 14px; font-size:16px; }
             input:focus { outline:2px solid var(--accent); border-color:transparent; }
-            .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
-            button { background:#1f2636; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font-size:15px; cursor:pointer; }
+            #code { text-align:center; font-size:28px; letter-spacing:.3em; font-weight:700; }
+            .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; align-items:center; }
+            button { background:#1f2636; color:var(--text); border:1px solid var(--line); border-radius:12px; padding:12px 16px; min-height:44px; font-size:15px; cursor:pointer; }
             button.primary { background:var(--accent); color:#04111f; border-color:var(--accent); font-weight:700; }
             button.danger { color:var(--red); }
             button:active { transform:scale(.98); }
-            .bar { position:fixed; left:0; right:0; bottom:0; background:rgba(11,13,18,.96); border-top:1px solid var(--line); padding:12px 16px; }
+            .add button { flex:1; background:transparent; border:1.5px dashed var(--line); color:var(--accent); font-weight:600; }
+            .bar { position:fixed; left:0; right:0; bottom:0; background:rgba(11,13,18,.92); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); border-top:1px solid var(--line); padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
             .bar .in { max-width:640px; margin:0 auto; display:flex; gap:8px; align-items:center; }
             .bar .in button { flex:1; }
-            #status { position:fixed; left:16px; right:16px; bottom:78px; max-width:608px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:14px; color:var(--muted); z-index:5; }
+            #status { position:fixed; left:16px; right:16px; bottom:84px; max-width:608px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:11px 14px; font-size:14px; color:var(--muted); z-index:5; }
             #status:empty { display:none; }
             #status.ok { color:var(--ok); } #status.err { color:var(--red); }
             .hidden { display:none; }
@@ -3004,13 +2954,13 @@ jobs:
             <p class="sub">Add, change or remove playlists on the TV from this phone. Both must be on the same Wi-Fi.</p>
 
             <section class="card" id="connect">
-              <h2>Connect</h2>
-              <label for="code">PIN shown on the TV</label>
-              <input id="code" type="password" inputmode="numeric" autocomplete="off" placeholder="4 digits">
-              <div class="row">
-                <button class="primary" id="load">Connect</button>
-              </div>
-            </section>
+            <h2>Connect</h2>
+            <label for="code">PIN shown on the TV</label>
+            <input id="code" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN">
+            <div class="row">
+              <button class="primary" id="load">Connect</button>
+            </div>
+          </section>
             <div id="status"></div>
 
             <div id="slots" class="hidden"></div>
@@ -3091,7 +3041,7 @@ jobs:
                 card.appendChild(row);
                 box.appendChild(card);
               });
-              var add = document.createElement("div"); add.className = "row";
+              var add = document.createElement("div"); add.className = "row add";
               [["+ Add Xtream", "x"], ["+ Add M3U", "m"]].forEach(function (t) {
                 var nb = document.createElement("button"); nb.textContent = t[0];
                 nb.onclick = function () {
@@ -3124,12 +3074,11 @@ jobs:
               return out;
             }
 
-            function pin() { return $("code").value.trim(); }
-
             function load() {
-              if (!pin()) { say("Enter the PIN shown on the TV.", "err"); return; }
+              var pin = $("code").value.trim();
+              if (!pin) { say("Enter the PIN shown on the TV.", "err"); return; }
               say("Loading...");
-              fetch(address(), { cache: "no-store", headers: { "X-Pin": pin() } }).then(function (r) {
+              fetch(address(), { cache: "no-store", headers: { "X-Pin": pin } }).then(function (r) {
                 if (r.status === 401) throw new Error("Wrong PIN");
                 if (!r.ok) throw new Error("HTTP " + r.status);
                 return r.json();
@@ -3146,7 +3095,7 @@ jobs:
             function save() {
               var body = collect();
               say("Saving...");
-              fetch(address(), { method: "POST", headers: { "Content-Type": "application/json", "X-Pin": pin() }, body: JSON.stringify(body) })
+              fetch(address(), { method: "POST", headers: { "Content-Type": "application/json", "X-Pin": $("code").value.trim() }, body: JSON.stringify(body) })
                 .then(function (r) {
                   if (r.status === 401) throw new Error("Wrong PIN");
                   if (!r.ok) throw new Error("HTTP " + r.status);
@@ -3160,11 +3109,527 @@ jobs:
 
             $("load").onclick = load; $("reload").onclick = load; $("save").onclick = save;
             $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") load(); });
-          })();
+
+            // the QR code on the TV opens this page with the PIN already filled in
+            var qp = new URLSearchParams(location.search);
+            if (qp.get("pin")) {
+              $("code").value = qp.get("pin");
+              try { history.replaceState(null, "", location.pathname); } catch (e) {}
+              load();
+            }
+
+            })();
           </script>
           </body>
           </html>
 
+          EOF_FILE
+          mkdir -p remote/src/main/java/com/example/iptv/remote remote/src/main/res/mipmap
+          cat > remote/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.iptv.remote'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.iptv.remote"
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+                  resourceConfigurations += ['en']
+              }
+              signingConfigs {
+                  release {
+                      storeFile file('../app/release.keystore')
+                      storePassword 'iptvplayer'
+                      keyAlias 'iptv'
+                      keyPassword 'iptvplayer'
+                  }
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled true
+                      shrinkResources true
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+                      signingConfig signingConfigs.release
+                  }
+              }
+              lint { checkReleaseBuilds false }
+          }
+          EOF_FILE
+          cat > remote/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <application
+                  android:label="IPTV Remote"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          cat > remote/src/main/res/mipmap/ic_launcher.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0B1020" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#3DA5FF"
+                  android:pathData="M36,26h36a6,6 0 0 1 6,6v44a6,6 0 0 1 -6,6h-36a6,6 0 0 1 -6,-6v-44a6,6 0 0 1 6,-6z" />
+              <path android:fillColor="#0B1020" android:pathData="M47,42L47,66L67,54Z" />
+          </vector>
+          EOF_FILE
+          cat > remote/src/main/java/com/example/iptv/remote/MainActivity.java <<'EOF_FILE'
+          package com.example.iptv.remote;
+
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.net.ConnectivityManager;
+          import android.net.Network;
+          import android.net.NetworkCapabilities;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.InetAddress;
+          import java.net.Inet4Address;
+          import java.net.NetworkInterface;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.TimeUnit;
+
+          public class MainActivity extends Activity {
+              private static final int BG = 0xFF0B0D12, PANEL = 0xFF12151C, CARD = 0xFF171B24, BORDER = 0xFF2A3142;
+              private static final int ACCENT = 0xFF3DA5FF, MUTED = 0xFF8A93A6, OK = 0xFF3DDC97, RED = 0xFFFF6B7A, WHITE = 0xFFFFFFFF;
+              private static final int PORT = 8787;
+
+              private final Handler ui = new Handler(Looper.getMainLooper());
+              private final List<String> found = new ArrayList<>();
+              private SharedPreferences prefs;
+              private FrameLayout root;
+              private ScrollView home;
+              private LinearLayout webBox, tvList, manualBox;
+              private WebView web;
+              private TextView statusText, errorText;
+              private EditText pinBox, ipBox;
+              private Button connectButton;
+              private String selected = "";
+              private int scanId = 0;
+              private boolean autoConnect;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().setStatusBarColor(BG);
+                  getWindow().setNavigationBarColor(BG);
+                  prefs = getSharedPreferences("remote", MODE_PRIVATE);
+                  bindToWifi();
+                  root = new FrameLayout(this);
+                  root.setBackgroundColor(BG);
+                  buildHome();
+                  root.addView(home);
+                  setContentView(root);
+                  selected = prefs.getString("host", "");
+                  pinBox.setText(prefs.getString("pin", ""));
+                  autoConnect = state == null && !prefs.getString("pin", "").isEmpty();
+                  startScan();
+              }
+
+              // ---------- look ----------
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              private GradientDrawable shape(int fill, int stroke, int radiusDp) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(fill);
+                  g.setCornerRadius(dp(radiusDp));
+                  if (stroke != 0) g.setStroke(dp(1), stroke);
+                  return g;
+              }
+
+              private TextView label(String s, int sp, int color, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+                  return t;
+              }
+
+              private Button button(String s, boolean primary) {
+                  Button b = new Button(this);
+                  b.setText(s);
+                  b.setAllCaps(false);
+                  b.setTextSize(16);
+                  b.setTypeface(Typeface.DEFAULT_BOLD);
+                  b.setTextColor(primary ? 0xFF04111F : WHITE);
+                  StateListDrawable d = new StateListDrawable();
+                  d.addState(new int[] { android.R.attr.state_pressed }, shape(primary ? 0xFF2B88DB : 0xFF2A3142, 0, 12));
+                  d.addState(new int[0], primary ? shape(ACCENT, 0, 12) : shape(0xFF1F2636, BORDER, 12));
+                  b.setBackground(d);
+                  b.setPadding(dp(16), dp(12), dp(16), dp(12));
+                  return b;
+              }
+
+              private LinearLayout card() {
+                  LinearLayout c = new LinearLayout(this);
+                  c.setOrientation(LinearLayout.VERTICAL);
+                  c.setBackground(shape(CARD, BORDER, 16));
+                  c.setPadding(dp(18), dp(16), dp(18), dp(18));
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                  p.setMargins(0, dp(10), 0, dp(6));
+                  c.setLayoutParams(p);
+                  return c;
+              }
+
+              private EditText field(String hint, int type) {
+                  EditText e = new EditText(this);
+                  e.setHint(hint);
+                  e.setHintTextColor(0xFF6B7488);
+                  e.setTextColor(WHITE);
+                  e.setSingleLine(true);
+                  e.setInputType(type);
+                  e.setBackground(shape(PANEL, BORDER, 12));
+                  e.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  return e;
+              }
+
+              private void buildHome() {
+                  home = new ScrollView(this);
+                  home.setFillViewport(true);
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  col.setPadding(dp(20), dp(28), dp(20), dp(28));
+                  home.addView(col);
+
+                  col.addView(label("IPTV Remote", 30, WHITE, true));
+                  TextView sub = label("Change your TV's playlists from this phone", 15, MUTED, false);
+                  sub.setPadding(0, dp(2), 0, dp(10));
+                  col.addView(sub);
+
+                  LinearLayout tv = card();
+                  tv.addView(label("YOUR TV", 12, MUTED, true));
+                  statusText = label("Looking for your TV...", 17, WHITE, true);
+                  statusText.setPadding(0, dp(8), 0, dp(6));
+                  tv.addView(statusText);
+                  tvList = new LinearLayout(this);
+                  tvList.setOrientation(LinearLayout.VERTICAL);
+                  tv.addView(tvList);
+                  LinearLayout row = new LinearLayout(this);
+                  Button again = button("Search again", false);
+                  again.setOnClickListener(v -> startScan());
+                  row.addView(again, new LinearLayout.LayoutParams(0, -2, 1));
+                  tv.addView(row);
+                  TextView toggle = label("Can't find it? Type the TV's address", 14, ACCENT, false);
+                  toggle.setPadding(0, dp(14), 0, dp(4));
+                  toggle.setOnClickListener(v -> manualBox.setVisibility(manualBox.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+                  tv.addView(toggle);
+                  manualBox = new LinearLayout(this);
+                  manualBox.setOrientation(LinearLayout.VERTICAL);
+                  manualBox.setVisibility(View.GONE);
+                  ipBox = field("For example 192.168.1.5", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                  manualBox.addView(ipBox);
+                  tv.addView(manualBox);
+                  col.addView(tv);
+
+                  LinearLayout pin = card();
+                  pin.addView(label("NUMBER SHOWN ON THE TV", 12, MUTED, true));
+                  pinBox = field("0 0 0 0 0 0", InputType.TYPE_CLASS_NUMBER);
+                  pinBox.setTextSize(30);
+                  pinBox.setTypeface(Typeface.DEFAULT_BOLD);
+                  pinBox.setGravity(Gravity.CENTER);
+                  pinBox.setLetterSpacing(0.2f);
+                  LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, -2);
+                  pp.setMargins(0, dp(10), 0, dp(6));
+                  pin.addView(pinBox, pp);
+                  errorText = label("", 14, RED, false);
+                  errorText.setVisibility(View.GONE);
+                  pin.addView(errorText);
+                  connectButton = button("Connect", true);
+                  LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
+                  cp.topMargin = dp(10);
+                  connectButton.setOnClickListener(v -> connect());
+                  pin.addView(connectButton, cp);
+                  col.addView(pin);
+
+                  TextView help = label("On the TV open Settings, then Phone control, then press \"Show number for my phone\".", 13, MUTED, false);
+                  help.setPadding(dp(4), dp(14), dp(4), 0);
+                  col.addView(help);
+              }
+
+              private void showError(String message) {
+                  errorText.setText(message);
+                  errorText.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+              }
+
+              // ---------- finding the TV ----------
+              // Local traffic must use Wi-Fi even when the router has no internet and mobile data is on.
+              private void bindToWifi() {
+                  try {
+                      ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                      for (Network n : cm.getAllNetworks()) {
+                          NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                          if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                              cm.bindProcessToNetwork(n);
+                              break;
+                          }
+                      }
+                  } catch (Exception ignored) {
+                      // the default network is used instead
+                  }
+              }
+
+              private String subnetPrefix() {
+                  String fallback = null;
+                  try {
+                      for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                          if (!nic.isUp() || nic.isLoopback()) continue;
+                          String name = nic.getName();
+                          if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("v4-") || name.startsWith("tun")) continue;
+                          for (InetAddress a : Collections.list(nic.getInetAddresses())) {
+                              if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
+                              String ip = a.getHostAddress();
+                              String prefix = ip.substring(0, ip.lastIndexOf('.') + 1);
+                              if (name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("ap")) return prefix;
+                              if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) fallback = prefix;
+                          }
+                      }
+                  } catch (Exception ignored) {
+                      // no network information
+                  }
+                  return fallback;
+              }
+
+              private boolean ping(String host) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL("http://" + host + ":" + PORT + "/ping").openConnection();
+                      c.setConnectTimeout(600);
+                      c.setReadTimeout(1200);
+                      if (c.getResponseCode() != 200) return false;
+                      byte[] buf = new byte[128];
+                      try (InputStream in = c.getInputStream()) {
+                          int n = in.read(buf);
+                          return n > 0 && new String(buf, 0, n, "UTF-8").contains("iptv-player");
+                      }
+                  } catch (Exception e) {
+                      return false;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              private void startScan() {
+                  final int id = ++scanId;
+                  found.clear();
+                  renderTvs();
+                  statusText.setTextColor(WHITE);
+                  statusText.setText("Looking for your TV...");
+                  final String saved = prefs.getString("host", "");
+                  new Thread(() -> {
+                      if (!saved.isEmpty() && ping(saved)) ui.post(() -> onFound(id, saved));
+                      String prefix = subnetPrefix();
+                      if (prefix == null) {
+                          ui.post(() -> {
+                              if (id != scanId) return;
+                              statusText.setTextColor(RED);
+                              statusText.setText("No Wi-Fi found. Connect this phone to the same Wi-Fi as the TV.");
+                          });
+                          return;
+                      }
+                      ExecutorService pool = Executors.newFixedThreadPool(40);
+                      for (int i = 1; i <= 254; i++) {
+                          final String host = prefix + i;
+                          if (host.equals(saved)) continue;
+                          pool.execute(() -> {
+                              if (id == scanId && ping(host)) ui.post(() -> onFound(id, host));
+                          });
+                      }
+                      pool.shutdown();
+                      try {
+                          pool.awaitTermination(25, TimeUnit.SECONDS);
+                      } catch (InterruptedException ignored) {
+                          // finished early
+                      }
+                      ui.post(() -> onScanDone(id));
+                  }).start();
+              }
+
+              private void onFound(int id, String host) {
+                  if (id != scanId || found.contains(host)) return;
+                  found.add(host);
+                  if (selected.isEmpty() || !found.contains(selected)) selected = host;
+                  renderTvs();
+                  if (autoConnect && host.equals(selected)) {
+                      autoConnect = false;
+                      connect();
+                  }
+              }
+
+              private void onScanDone(int id) {
+                  if (id != scanId) return;
+                  if (found.isEmpty()) {
+                      statusText.setTextColor(RED);
+                      statusText.setText("TV not found. Turn on Phone control in the TV settings, or type its address below.");
+                      manualBox.setVisibility(View.VISIBLE);
+                  }
+              }
+
+              private void renderTvs() {
+                  tvList.removeAllViews();
+                  if (!found.isEmpty()) {
+                      statusText.setTextColor(OK);
+                      statusText.setText("\u25CF TV found");
+                  }
+                  for (String host : found) {
+                      Button b = button(host, host.equals(selected));
+                      b.setOnClickListener(v -> {
+                          selected = host;
+                          renderTvs();
+                      });
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                      lp.bottomMargin = dp(8);
+                      tvList.addView(b, lp);
+                  }
+              }
+
+              // ---------- connecting ----------
+              private void connect() {
+                  String pin = pinBox.getText().toString().trim();
+                  String typed = ipBox.getText().toString().trim().replaceFirst("^https?://", "").replaceAll("[/:].*$", "");
+                  final String host = typed.isEmpty() ? selected : typed;
+                  if (host.isEmpty()) {
+                      showError("The TV was not found yet. Wait a moment or type its address.");
+                      return;
+                  }
+                  if (pin.isEmpty()) {
+                      showError("Type the number shown on the TV.");
+                      return;
+                  }
+                  showError("");
+                  connectButton.setEnabled(false);
+                  connectButton.setText("Checking...");
+                  new Thread(() -> {
+                      int code = check(host, pin);
+                      ui.post(() -> {
+                          connectButton.setEnabled(true);
+                          connectButton.setText("Connect");
+                          if (code == 200) {
+                              prefs.edit().putString("host", host).putString("pin", pin).apply();
+                              openWeb(host, pin);
+                          } else if (code == 401) {
+                              showError("Wrong number. Check the TV screen.");
+                          } else {
+                              showError("Could not reach the TV. Is Phone control turned on?");
+                          }
+                      });
+                  }).start();
+              }
+
+              private int check(String host, String pin) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL("http://" + host + ":" + PORT + "/api/data").openConnection();
+                      c.setConnectTimeout(3000);
+                      c.setReadTimeout(4000);
+                      c.setRequestProperty("X-Pin", pin);
+                      return c.getResponseCode();
+                  } catch (Exception e) {
+                      return -1;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+
+              private void openWeb(String host, String pin) {
+                  webBox = new LinearLayout(this);
+                  webBox.setOrientation(LinearLayout.VERTICAL);
+                  webBox.setBackgroundColor(BG);
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setBackgroundColor(PANEL);
+                  bar.setPadding(dp(8), 0, dp(16), 0);
+                  TextView back = label("\u2039  Back", 17, ACCENT, true);
+                  back.setPadding(dp(10), dp(14), dp(10), dp(14));
+                  back.setOnClickListener(v -> closeWeb());
+                  bar.addView(back, new LinearLayout.LayoutParams(0, -2, 1));
+                  bar.addView(label("\u25CF " + host, 13, OK, false));
+                  webBox.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+                  web = new WebView(this);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  web.setBackgroundColor(BG);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) {
+                              closeWeb();
+                              showError("Lost connection to the TV.");
+                          }
+                      }
+                  });
+                  webBox.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  home.setVisibility(View.GONE);
+                  root.addView(webBox, new FrameLayout.LayoutParams(-1, -1));
+                  web.loadUrl("http://" + host + ":" + PORT + "/?pin=" + pin);
+              }
+
+              private void closeWeb() {
+                  if (webBox == null) return;
+                  root.removeView(webBox);
+                  if (web != null) web.destroy();
+                  web = null;
+                  webBox = null;
+                  home.setVisibility(View.VISIBLE);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webBox != null) closeWeb();
+                  else super.onBackPressed();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  scanId++;
+                  if (web != null) web.destroy();
+                  super.onDestroy();
+              }
+          }
           EOF_FILE
       - name: Create fixed signing key
         run: |
@@ -3175,4 +3640,9 @@ jobs:
         with:
           name: IPTV-Player-APK
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IPTV-Remote-APK
+          path: remote/build/outputs/apk/release/remote-release.apk
           if-no-files-found: error
